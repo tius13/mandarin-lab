@@ -18,5 +18,8 @@ dataset/
 # IDE
 .vscode/
 
+#images
+*.jpeg
+
 # Logs
 *.log

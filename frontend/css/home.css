@@ -186,3 +186,24 @@
   line-height: 1.6;
 }
 
+.menu-card-about {
+  background: linear-gradient(145deg, #fff, #f2f7ff);
+  border: 1px solid #e8edf8;
+  color: var(--ink);
+  font-family: inherit;
+  text-decoration: none;
+  text-align: left;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.menu-card-about:hover {
+  transform: translateY(-2px);
+  border-color: #cad5ff;
+  box-shadow: 0 14px 30px rgba(43, 65, 112, 0.07);
+}
+
+.icon-about {
+  background: #e7f1ff;
+  color: #3976d9;
+}

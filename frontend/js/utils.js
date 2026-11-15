@@ -1,5 +1,13 @@
-import { API_BASE, USER_STORAGE_KEY, DISPLAY_NAME_PREFIX, PAGE_URLS, API_TIMEOUT_MS } from "./config.js";
+import {
+  API_BASE,
+  USER_STORAGE_KEY,
+  DISPLAY_NAME_PREFIX,
+  PAGE_URLS,
+  API_TIMEOUT_MS,
+} from "./config.js";
+
 import { state } from "./state.js";
+
 export { state };
 
 export const $ = (selector) => document.querySelector(selector);
@@ -50,7 +58,6 @@ export function normalizeUser(user) {
 }
 
 export async function api(path, options = {}) {
-  // timeoutMs hanya digunakan oleh helper frontend dan tidak dikirim ke fetch.
   const { timeoutMs = API_TIMEOUT_MS, ...fetchOptions } = options;
   const headers = new Headers(fetchOptions.headers || {});
 
@@ -64,6 +71,7 @@ export async function api(path, options = {}) {
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+
   let response;
 
   try {
@@ -75,12 +83,14 @@ export async function api(path, options = {}) {
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(
-        `Permintaan ${path} melewati batas waktu ${Math.ceil(timeoutMs / 1000)} detik. Silakan coba lagi.`,
+        `Permintaan ${path} melewati batas waktu ${Math.ceil(
+          timeoutMs / 1000,
+        )} detik. Silakan coba lagi.`,
       );
     }
 
     throw new Error(
-      "Frontend tidak dapat menghubungi API. Periksa koneksi backend/API.",
+      "Frontend tidak dapat menghubungi API. Periksa koneksi kembali.",
     );
   } finally {
     window.clearTimeout(timeoutId);
@@ -113,20 +123,41 @@ export async function api(path, options = {}) {
   if (response.status === 204) return null;
 
   const type = response.headers.get("content-type") || "";
+
   return type.includes("application/json") ? response.json() : response;
 }
 
+/* =========================================
+   TOAST NOTIFICATION
+========================================= */
+
 export function toast(message, isError = false) {
-  const el = $("#toast");
+  const el = document.querySelector("#toast");
 
   if (!el) {
-    console[isError ? "error" : "log"](message);
+    console.error("Elemen #toast tidak ditemukan!");
     return;
   }
 
+  const error = Boolean(isError);
+
   el.textContent = message;
-  el.classList.toggle("error", isError);
   el.classList.remove("hidden");
+  el.classList.toggle("error", error);
+
+  if (error) {
+    el.style.setProperty("background", "#fff0f1", "important");
+
+    el.style.setProperty("color", "#d13d4b", "important");
+
+    el.style.setProperty("border", "1px solid #f5c6cb", "important");
+  } else {
+    el.style.setProperty("background", "#e6f8ef", "important");
+
+    el.style.setProperty("color", "#168653", "important");
+
+    el.style.setProperty("border", "1px solid #bcebd1", "important");
+  }
 
   clearTimeout(toast.timer);
 
@@ -142,6 +173,7 @@ export function setConnectionBadge(online, label) {
 
   el.classList.toggle("online", online);
   el.classList.toggle("offline", !online);
+
   el.innerHTML = `<span class="status-dot"></span>${escapeHtml(label)}`;
 }
 
@@ -160,26 +192,54 @@ export async function checkBackend() {
   }
 }
 
-// Guard DOM fields because each page has its own HTML document.
 export function updateUserUI() {
   if (!state.user) return;
+
   const name = displayName(state.user);
+
   const welcome = $("#welcomeTitle");
-  if (welcome) welcome.textContent = `Selamat Datang dan Selamat Belajar ${name}`;
-  const profileName = $("#profileName");
-  if (profileName) profileName.textContent = name;
-  const profileEmail = $("#profileEmail");
-  if (profileEmail) profileEmail.textContent = state.user.email;
-  const profileIdInput = $("#profileIdInput");
-  if (profileIdInput) profileIdInput.value = state.user.id_pengguna;
-  const profileEmailInput = $("#profileEmailInput");
-  if (profileEmailInput) profileEmailInput.value = state.user.email;
-  const createdInput = $("#profileCreatedInput");
-  if (createdInput) {
-    const created = state.user.waktu_dibuat ? new Date(state.user.waktu_dibuat) : null;
-    createdInput.value = created && !Number.isNaN(created.getTime())
-      ? created.toLocaleString("id-ID") : "—";
+
+  if (welcome) {
+    welcome.textContent = `Selamat Datang dan Selamat Belajar ${name}`;
   }
+
+  const profileName = $("#profileName");
+
+  if (profileName) {
+    profileName.textContent = name;
+  }
+
+  const profileEmail = $("#profileEmail");
+
+  if (profileEmail) {
+    profileEmail.textContent = state.user.email;
+  }
+
+  const profileIdInput = $("#profileIdInput");
+
+  if (profileIdInput) {
+    profileIdInput.value = state.user.id_pengguna;
+  }
+
+  const profileEmailInput = $("#profileEmailInput");
+
+  if (profileEmailInput) {
+    profileEmailInput.value = state.user.email;
+  }
+
+  const createdInput = $("#profileCreatedInput");
+
+  if (createdInput) {
+    const created = state.user.waktu_dibuat
+      ? new Date(state.user.waktu_dibuat)
+      : null;
+
+    createdInput.value =
+      created && !Number.isNaN(created.getTime())
+        ? created.toLocaleString("id-ID")
+        : "—";
+  }
+
   $("#headerAccount")?.classList.remove("hidden");
 }
 
@@ -200,7 +260,7 @@ export async function cleanupAudio() {
   try {
     state.processor?.disconnect();
   } catch {
-    // Abaikan apabila processor sudah terputus.
+    // Abaikan apabila sudah terputus.
   }
 
   try {
@@ -237,11 +297,15 @@ export function bindSharedNavigation() {
     navigate(state.user ? "home" : "auth");
   });
 
-  $("#headerAccount")?.addEventListener("click", () => navigate("profile"));
+  $("#headerAccount")?.addEventListener("click", () => {
+    navigate("profile");
+  });
 
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-goto]");
+
     if (!button) return;
+
     event.preventDefault();
     navigate(button.dataset.goto);
   });

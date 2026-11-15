@@ -29,7 +29,7 @@ export async function loadHistory() {
         const dateText =
           date && !Number.isNaN(date.getTime())
             ? date.toLocaleString("id-ID")
-            : "—";
+            : "-";
 
         const score = Number(row.skor_akhir);
         const incorrect = Number(row.jumlah_kurang_tepat ?? 0);
@@ -40,7 +40,7 @@ export async function loadHistory() {
             <td>${escapeHtml(dateText)}</td>
             <td>
               <span class="score-badge">
-                ${Number.isFinite(score) ? `${score.toFixed(0)}/100` : "—"}
+                ${Number.isFinite(score) ? `${score.toFixed(0)}/100` : "-"}
               </span>
             </td>
             <td>${Number.isFinite(incorrect) ? incorrect : 0}</td>

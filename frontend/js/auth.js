@@ -15,11 +15,11 @@ export function showAuth(mode = "login") {
   const modes = {
     login: {
       title: "Selamat Datang",
-      subtitle: "Masuk untuk melanjutkan perjalanan belajar Mandarin-mu.",
+      subtitle: "Masuk untuk melanjutkan belajar.",
     },
     register: {
       title: "Daftar Akun Baru",
-      subtitle: "Buat akun untuk mulai belajar Mandarin.",
+      subtitle: "Buat akun untuk mulai belajar.",
     },
     forgot: {
       title: "Ubah Password",
@@ -92,8 +92,8 @@ $("#loginForm").addEventListener("submit", async (event) => {
 $("#registerForm").addEventListener("submit", async (event) => {
   event.preventDefault();
 
-  // Simpan referensi form sebelum await; event.currentTarget menjadi null
-  // setelah callback melanjutkan secara asynchronous.
+  // Simpan referensi form sebelum await
+
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
 
@@ -209,7 +209,7 @@ $("#forgotPasswordForm").addEventListener("submit", async (event) => {
 
     formElement.reset();
 
-    // Paksa login kembali menggunakan password yang baru.
+    // login kembali menggunakan password yang baru.
     state.user = null;
     localStorage.removeItem(USER_STORAGE_KEY);
 

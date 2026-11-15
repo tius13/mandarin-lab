@@ -4,33 +4,27 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f6f7fb" />
-    <title>Mandarin Lab — Latihan Pelafalan</title>
+    <title>Pinyora - Latihan Pelafalan</title>
     <link rel="stylesheet" href="/static/css/base.css" />
     <link rel="stylesheet" href="/static/css/auth.css" />
     <link rel="stylesheet" href="/static/css/home.css" />
     <link rel="stylesheet" href="/static/css/layout.css" />
+    <link rel="stylesheet" href="/static/css/shared-ui.css" />
     <link rel="stylesheet" href="/static/css/practice.css" />
     <link rel="stylesheet" href="/static/css/home-guide.css" />
     <link rel="stylesheet" href="/static/css/practice-results.css" />
     <link rel="stylesheet" href="/static/css/history.css" />
     <link rel="stylesheet" href="/static/css/profile.css" />
-    <link rel="stylesheet" href="/static/css/shared-ui.css" />
     <link rel="stylesheet" href="/static/css/auth-mode.css" />
     <link rel="stylesheet" href="/static/css/responsive.css" />
   </head>
   <body data-page="practice">
     <div class="app-shell">
       <header class="topbar">
-        <a
-          class="brand"
-          href="#"
-          id="brandHome"
-          aria-label="Mandarin Lab - Beranda"
-        >
+        <a class="brand" href="#" id="brandHome" aria-label="Pinyora - Beranda">
           <span class="brand-mark" aria-hidden="true">文</span>
           <span class="brand-text"
-            ><strong>Mandarin Lab</strong
-            ><small>PRONUNCIATION PRACTICE</small></span
+            ><strong>Pinyora</strong><small>PRONUNCIATION PRACTICE</small></span
           >
         </a>
         <div class="topbar-right">
@@ -84,7 +78,10 @@
               <span class="eyebrow">LANGKAH 1</span>
               <h2>Pilih level latihan</h2>
             </div>
-            <p class="muted">Satu sesi terdiri dari 10 tes pelafalan.</p>
+            <p class="muted">
+              Level 1 terdiri dari 10 soal, Level 2 sebanyak 20 soal, dan Level
+              3 sebanyak 30 soal.
+            </p>
           </div>
           <div
             class="level-picker"
@@ -177,8 +174,8 @@
                     ><small>Selesaikan tes ini</small></span
                   >
                 </button>
-</div>
-<audio
+              </div>
+              <audio
                 id="sampleAudio"
                 class="sample-audio hidden"
                 controls
@@ -222,22 +219,27 @@
             </p>
             <div class="result-detail-heading">
               <h3>Rincian pelafalan</h3>
-              <span class="muted">Hijau = cocok · Merah = tidak cocok</span>
+              <span class="muted">Hijau = tepat · Merah = tidak tepat</span>
             </div>
             <div id="detailsList" class="details-list"></div>
             <div class="result-actions">
               <button id="finishBtn" class="btn primary" type="button">
                 Selesai · Buka Riwayat →
               </button>
+
               <button id="repeatBtn" class="btn ghost" type="button">
                 Ulangi 10 Tes
+              </button>
+
+              <button id="chooseLevelBtn" class="btn secondary" type="button">
+                Pilih Level Lain
               </button>
             </div>
           </section>
         </section>
 
         <footer class="app-footer">
-          Mandarin Lab <span>•</span> Latihan konsisten, pelafalan lebih percaya
+          Pinyora <span>•</span> Latihan konsisten, pelafalan lebih percaya
           diri.
         </footer>
       </main>

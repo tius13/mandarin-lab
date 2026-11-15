@@ -1,8 +1,3 @@
-"""Runtime inference adapter for the Mandarin Hybrid DNN-HMM + GOP/GOT model.
-
-The service consumes the deployment bundle exported by notebook 04. It does not
-train or recalibrate at request time; threshold values come from calibration only.
-"""
 from __future__ import annotations
 
 import math
@@ -159,7 +154,6 @@ class PronunciationService:
         self.states_per_unit = int(payload.get("states_per_unit", self.config.get("states_per_unit", 3)))
         self.hmm_self_loop = float(self.config.get("hmm_self_loop_init", 0.65))
         # Use the same GOP aggregation as the model's calibration.
-        # Exp03 uses gop_mean; only use min if the bundle explicitly requests it.
         self.gop_aggregation = str(
             payload.get("gop_aggregation", self.config.get("gop_aggregation", "gop_mean"))
         ).strip().lower()

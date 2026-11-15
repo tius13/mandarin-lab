@@ -14,10 +14,16 @@
   line-height: 1.6;
 }
 
-.toast.error {
-  border-color: #f6cbd0;
-  background: #fff0f1;
-  color: #bd3545;
+#toast:not(.error) {
+  background-color: #e6f8ef !important;
+  color: #168653 !important;
+  border: 1px solid #bcebd1 !important;
+}
+
+#toast.error {
+  background-color: #fff0f1 !important;
+  color: #d13d4b !important;
+  border: 1px solid #f5c6cb !important;
 }
 
 .app-footer {
@@ -32,4 +38,3 @@
   padding-inline: 6px;
   color: var(--blue);
 }
-

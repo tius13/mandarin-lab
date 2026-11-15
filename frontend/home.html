@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f6f7fb" />
-    <title>Mandarin Lab — Beranda</title>
+    <title>Pinyora - Beranda</title>
     <link rel="stylesheet" href="/static/css/base.css" />
     <link rel="stylesheet" href="/static/css/auth.css" />
     <link rel="stylesheet" href="/static/css/home.css" />
@@ -21,19 +21,16 @@
   <body data-page="home">
     <div class="app-shell">
       <header class="topbar">
-        <a
-          class="brand"
-          href="#"
-          id="brandHome"
-          aria-label="Mandarin Lab - Beranda"
-        >
+        <a class="brand" href="#" id="brandHome" aria-label="Pinyora - Beranda">
           <span class="brand-mark" aria-hidden="true">文</span>
           <span class="brand-text"
-            ><strong>Mandarin Lab</strong
-            ><small>PRONUNCIATION PRACTICE</small></span
+            ><strong>Pinyora</strong><small>PRONUNCIATION PRACTICE</small></span
           >
         </a>
         <div class="topbar-right">
+          <!-- TOMBOL ABOUT -->
+          <a href="/about" class="header-about-btn"> <span>ⓘ</span> About </a>
+
           <button
             id="headerAccount"
             class="avatar-button hidden"
@@ -61,7 +58,7 @@
               <span class="eyebrow">YOUR LEARNING JOURNEY</span>
               <h1 id="welcomeTitle">Selamat Datang dan Selamat Belajar</h1>
               <p>
-                Latih pelafalan, kenali pinyin dan nada Mandarin, lalu tinjau
+                Latih pelafalan kosakata, kenali pinyin dan nada Mandarin, lalu tinjau
                 progres belajarmu.
               </p>
             </div>
@@ -83,7 +80,7 @@
               ><span class="menu-overline">PRACTICE</span
               ><strong>Mulai Latihan</strong
               ><span class="menu-description"
-                >Pilih Level 1–3 dan latih pelafalan kata.</span
+                >Pilih Level 1-3 dan latih pelafalan kata.</span
               ><span class="menu-link">Mulai sekarang ↗</span>
             </button>
             <button class="menu-card" data-goto="history" type="button">
@@ -101,6 +98,22 @@
               ><span class="menu-description"
                 >Lihat data akun dan pengaturan profil.</span
               ><span class="menu-link">Buka profil ↗</span>
+            </button>
+
+            <!-- MENU ABOUT -->
+            <button
+              class="menu-card menu-card-about"
+              type="button"
+              onclick="window.location.href = '/about'"
+            >
+              <span class="menu-icon icon-about">ⓘ</span>
+              <span class="menu-overline">ABOUT APPLICATION</span>
+              <strong>Tentang Aplikasi</strong>
+              <span class="menu-description">
+                Kenali Pinyora, fitur utama, teknologi, dan cara kerja evaluasi
+                pelafalan.
+              </span>
+              <span class="menu-link">Selengkapnya ↗</span>
             </button>
           </div>
           <div class="section-heading stats-heading">
@@ -149,7 +162,7 @@
                 <span>03</span>
                 <div>
                   <strong>Tinjau hasil</strong>
-                  <p>Setelah 10 tes selesai, periksa ringkasan hasil.</p>
+                  <p>Setelah tes selesai, periksa ringkasan hasil, jika pelafalan kurang dari nilai jangan lupa terima level bonus!.</p>
                 </div>
               </div>
             </div>
@@ -157,16 +170,14 @@
               <strong>Catatan penilaian</strong>
               <p>
                 Warna hijau dan merah hanya muncul pada rincian hasil setelah
-                setiap tes direkam dan diproses. Hasil ini adalah perkiraan
-                pencocokan transkripsi browser, bukan pengukuran akustik
-                GOP/GOT.
+                setiap tes direkam dan diproses.
               </p>
             </div>
           </section>
         </section>
 
         <footer class="app-footer">
-          Mandarin Lab <span>•</span> Latihan konsisten, pelafalan lebih percaya
+          Pinyora <span>•</span> Latihan konsisten, pelafalan kosakata lebih percaya
           diri.
         </footer>
       </main>

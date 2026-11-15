@@ -1,46 +1,97 @@
 import {
-  $, $$, api, toast, state, escapeHtml, normalizeNFC,
-  setRecordState, cleanupAudio, navigate,
+  $,
+  $$,
+  api,
+  toast,
+  state,
+  escapeHtml,
+  normalizeNFC,
+  setRecordState,
+  cleanupAudio,
+  navigate,
 } from "./utils.js";
-import { loadStats } from "./home.js";
 import { FLASH_MESSAGE_KEY, EVALUATION_TIMEOUT_MS } from "./config.js";
 
-function updateTestProgress() {
-  const node = $("#testProgress");
+// Progres level dibaca dari riwayat latihan yang tersimpan di backend.
+let completedLevelIds = new Set();
 
-  if (node) {
-    node.textContent = `Tes ${state.testCount} dari 10`;
+// Konfigurasi Level Bonus: maksimal lima soal tambahan.
+const BONUS_QUESTION_COUNT = 5;
+let practicePhase = "regular";
+let regularQuestionCount = 0;
+let bonusQuestionCount = 0;
+let regularWords = [];
+let bonusOfferPending = false;
+let sessionFinalized = false;
+
+function getSessionQuestionCount() {
+  return regularQuestionCount +
+    (practicePhase === "bonus" ? bonusQuestionCount : 0);
+}
+
+function getBonusThreshold() {
+  const index = state.levels.findIndex(
+    (level) => Number(level.id_level) === Number(state.levelId),
+  );
+  return (index >= 0 ? index + 1 : 1) * 5;
+}
+
+function removeBonusOffer() {
+  $("#bonusOffer")?.remove();
+}
+
+function getCurrentQuestionCount() {
+  const index = state.levels.findIndex(
+    (level) => Number(level.id_level) === Number(state.levelId),
+  );
+  return index >= 0 ? (index + 1) * 10 : 10;
+}
+
+async function loadLevelProgress() {
+  if (!state.user?.id_pengguna) {
+    completedLevelIds = new Set();
+    return;
   }
 
-  const progressBar = $("#testProgressBar");
+  const rows = await api(
+    `/api/progres-level/pengguna/${encodeURIComponent(state.user.id_pengguna)}`,
+  );
 
+  completedLevelIds = new Set(
+    (Array.isArray(rows) ? rows : [])
+      .filter((item) => item.status_selesai)
+      .map((item) => Number(item.id_level)),
+  );
+}
+
+function updateTestProgress() {
+  const total = getSessionQuestionCount() || getCurrentQuestionCount();
+  const node = $("#testProgress");
+
+  if (node) node.textContent = `Tes ${state.testCount} dari ${total}`;
+
+  const progressBar = $("#testProgressBar");
   if (progressBar) {
-    progressBar.style.width = `${Math.min(100, state.testCount * 10)}%`;
+    progressBar.style.width = `${Math.min(100, (state.testCount / total) * 100)}%`;
   }
 
   const progressTrack = $(".test-progress-track");
-
   if (progressTrack) {
+    progressTrack.setAttribute("aria-valuemax", String(total));
     progressTrack.setAttribute("aria-valuenow", String(state.testCount));
   }
 
   const finishPracticeButton = $("#finishPracticeBtn");
-
   if (finishPracticeButton) {
-    const complete = state.testCount >= 10;
-
+    const complete = sessionFinalized;
     finishPracticeButton.disabled = !complete;
-
     finishPracticeButton.textContent = complete
       ? "Selesai · Buka Riwayat →"
-      : `Selesaikan 10 Tes (${state.testCount}/10)`;
-
+      : `Selesaikan ${total} Tes (${state.testCount}/${total})`;
     finishPracticeButton.title = complete
       ? "Buka riwayat latihan"
-      : `Selesaikan ${10 - state.testCount} tes lagi untuk membuka riwayat`;
-
+      : `Selesaikan ${total - state.testCount} tes lagi untuk membuka riwayat`;
     finishPracticeButton.setAttribute("aria-label", finishPracticeButton.title);
-
     finishPracticeButton.classList.toggle("is-ready", complete);
   }
 }
@@ -52,7 +103,6 @@ function resetResultView(showResult = false) {
 }
 
 // Gunakan SATU tombol untuk mulai dan berhenti merekam.
-// Label tombol berubah mengikuti status, tetapi elemen tombolnya tetap sama.
 function setRecordingControls(mode = "ready") {
   const button = $("#recordBtn");
   if (!button) return;
@@ -60,7 +110,7 @@ function setRecordingControls(mode = "ready") {
   const title = button.querySelector("strong");
   const hint = button.querySelector("small");
   const icon = button.querySelector(".round-icon");
-  const complete = state.testCount >= 10;
+  const complete = sessionFinalized || bonusOfferPending || state.testCount >= getSessionQuestionCount();
 
   button.classList.remove("hidden");
   button.style.removeProperty("display");
@@ -78,7 +128,8 @@ function setRecordingControls(mode = "ready") {
     button.disabled = false;
     if (icon) icon.textContent = "■";
     if (title) title.textContent = "Berhenti & Nilai";
-    if (hint) hint.textContent = "Tekan tombol ini setelah selesai mengucapkan kata";
+    if (hint)
+      hint.textContent = "Tekan tombol ini setelah selesai mengucapkan kata";
     button.setAttribute("aria-label", "Berhenti merekam dan nilai pelafalan");
     return;
   }
@@ -102,20 +153,16 @@ function setRecordingControls(mode = "ready") {
 }
 
 async function startTestSession() {
-  // Token baru membatalkan efek UI dari proses sesi sebelumnya yang masih berjalan.
   const sessionId = (state.sessionId || 0) + 1;
   state.sessionId = sessionId;
 
-  // Sesi baru harus bisa merekam lagi, meskipun proses sesi lama baru saja selesai.
   state.recording = false;
   state.busy = false;
   state.requestingRecording = false;
   state.samples = [];
 
-  // Selalu bersihkan sumber audio lama; aman dipanggil walaupun sudah berhenti.
   await cleanupAudio();
   if (sessionId !== state.sessionId) return;
-
 
   const sampleAudio = $("#sampleAudio");
   if (sampleAudio) {
@@ -132,6 +179,13 @@ async function startTestSession() {
 
   state.testCount = 0;
   state.testResults = [];
+  practicePhase = "regular";
+  regularQuestionCount = getCurrentQuestionCount();
+  bonusQuestionCount = 0;
+  regularWords = [];
+  bonusOfferPending = false;
+  sessionFinalized = false;
+  removeBonusOffer();
   updateTestProgress();
   setRecordingControls("ready");
   resetResultView(false);
@@ -140,7 +194,6 @@ async function startTestSession() {
   await loadLevelsAndWords();
   if (sessionId !== state.sessionId) return;
 
-  // Tegaskan ulang kontrol setelah pemuatan level/kata selesai.
   setRecordingControls("ready");
   resetResultView(false);
   setRecordState("Siap merekam");
@@ -165,6 +218,7 @@ async function loadLevelsAndWords() {
       }
     }
 
+    await loadLevelProgress();
     renderLevels();
 
     await loadWords();
@@ -178,29 +232,41 @@ function renderLevels() {
 
   if (!state.levels.length) {
     picker.innerHTML =
-      '<p class="muted">API belum mengembalikan level latihan.</p>';
+      '<p class="muted">API belum mengembalikan daftar level latihan.</p>';
     return;
   }
 
   picker.innerHTML = state.levels
     .map((level, index) => {
       const id = Number(level.id_level);
-
       const selected = id === Number(state.levelId) ? " selected" : "";
+      const completed = completedLevelIds.has(id);
+
+      const previousLevelId =
+        index > 0 ? Number(state.levels[index - 1].id_level) : null;
+
+      const locked = index > 0 && !completedLevelIds.has(previousLevelId);
 
       const name = escapeHtml(level.nama_level || `Level ${index + 1}`);
-
       const number = String(index + 1).padStart(2, "0");
+      const questionCount = (index + 1) * 10;
+
+      const status = completed
+        ? "Selesai · Bisa diulang"
+        : locked
+          ? "Selesaikan level sebelumnya"
+          : `${questionCount} soal · Terbuka`;
 
       return `
         <button
-          class="level-option${selected}"
+          class="level-option${selected}${locked ? " locked" : ""}${completed ? " completed" : ""}"
           data-level="${id}"
           type="button"
+          ${locked ? 'disabled aria-disabled="true"' : ""}
         >
           <span>${number}</span>
           <strong>${name}</strong>
-          <small>ID level ${id}</small>
+          <small>${escapeHtml(status)}</small>
         </button>
       `;
     })
@@ -208,10 +274,18 @@ function renderLevels() {
 
   $$("[data-level]").forEach((button) => {
     button.addEventListener("click", async () => {
-      state.levelId = Number(button.dataset.level);
+      if (button.disabled) return;
 
+      state.levelId = Number(button.dataset.level);
       state.testCount = 0;
       state.testResults = [];
+      practicePhase = "regular";
+      regularQuestionCount = getCurrentQuestionCount();
+      bonusQuestionCount = 0;
+      regularWords = [];
+      bonusOfferPending = false;
+      sessionFinalized = false;
+      removeBonusOffer();
 
       updateTestProgress();
       resetResultView(false);
@@ -236,11 +310,23 @@ async function loadWords() {
 
   try {
     const words = await api(
-      `/api/kata-acuan/acak/${encodeURIComponent(state.levelId)}?jumlah=10`,
+      `/api/kata-acuan/acak/${encodeURIComponent(state.levelId)}?jumlah=${getCurrentQuestionCount()}`,
     );
 
     state.words = Array.isArray(words) ? words : [];
     state.wordIndex = 0;
+
+    const requiredCount = getCurrentQuestionCount();
+
+    if (state.words.length < requiredCount) {
+      const availableCount = state.words.length;
+      state.words = [];
+      renderWord();
+
+      throw new Error(
+        `Kata pada level ini belum mencukupi. Dibutuhkan ${requiredCount} kata, tetapi database hanya menyediakan ${availableCount}.`,
+      );
+    }
 
     renderWord();
 
@@ -279,7 +365,6 @@ function renderWord() {
   updateTestProgress();
 
   $("#prevWord").disabled = state.wordIndex === 0;
-
   $("#nextWord").disabled = state.wordIndex >= state.words.length - 1;
 }
 
@@ -287,12 +372,10 @@ function downsample(input, fromRate, toRate) {
   if (fromRate === toRate) return input;
 
   const ratio = fromRate / toRate;
-
   const out = new Float32Array(Math.floor(input.length / ratio));
 
   for (let i = 0; i < out.length; i++) {
     const start = Math.floor(i * ratio);
-
     const end = Math.min(Math.floor((i + 1) * ratio), input.length);
 
     let sum = 0;
@@ -309,7 +392,6 @@ function downsample(input, fromRate, toRate) {
 
 function encodeWav(samples, sampleRate = 16000) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
-
   const view = new DataView(buffer);
 
   const write = (offset, string) => {
@@ -385,19 +467,45 @@ function normalizeEvaluationStatus(value) {
     .replaceAll("_", " ")
     .replaceAll("-", " ");
 
-  if ([
-    "correct", "benar", "tepat", "cocok", "match", "matched",
-    "pass", "passed", "accepted", "acceptable", "accurate",
-    "success", "succeeded", "all correct",
-  ].includes(status)) {
+  if (
+    [
+      "correct",
+      "benar",
+      "tepat",
+      "cocok",
+      "match",
+      "matched",
+      "pass",
+      "passed",
+      "accepted",
+      "acceptable",
+      "accurate",
+      "success",
+      "succeeded",
+      "all correct",
+    ].includes(status)
+  ) {
     return "correct";
   }
 
-  if ([
-    "incorrect", "salah", "kurang tepat", "tidak cocok", "mismatch",
-    "unmatched", "not matched", "fail", "failed", "wrong",
-    "rejected", "unacceptable", "inaccurate", "mispronounced",
-  ].includes(status)) {
+  if (
+    [
+      "incorrect",
+      "salah",
+      "kurang tepat",
+      "tidak cocok",
+      "mismatch",
+      "unmatched",
+      "not matched",
+      "fail",
+      "failed",
+      "wrong",
+      "rejected",
+      "unacceptable",
+      "inaccurate",
+      "mispronounced",
+    ].includes(status)
+  ) {
     return "incorrect";
   }
 
@@ -405,7 +513,6 @@ function normalizeEvaluationStatus(value) {
 }
 
 function resolveEvaluationStatus(modelResult) {
-  // Baca status eksplisit dari beberapa bentuk respons backend yang umum.
   const explicitStatusFields = [
     modelResult?.status,
     modelResult?.pronunciation_status,
@@ -419,8 +526,13 @@ function resolveEvaluationStatus(modelResult) {
     if (status) return status;
   }
 
-  // Field boolean hanya ditafsirkan jika nama field-nya menyatakan hasil.
-  for (const key of ["is_correct", "correct", "passed", "is_match", "matched"]) {
+  for (const key of [
+    "is_correct",
+    "correct",
+    "passed",
+    "is_match",
+    "matched",
+  ]) {
     if (typeof modelResult?.[key] === "boolean") {
       return modelResult[key] ? "correct" : "incorrect";
     }
@@ -442,12 +554,19 @@ function resolveEvaluationStatus(modelResult) {
       item?.classification,
       item?.label,
     ];
+
     const statuses = candidates.map(normalizeEvaluationStatus).filter(Boolean);
 
     if (statuses.includes("incorrect")) return "incorrect";
     if (statuses.includes("correct")) return "correct";
 
-    for (const key of ["is_correct", "correct", "passed", "is_match", "matched"]) {
+    for (const key of [
+      "is_correct",
+      "correct",
+      "passed",
+      "is_match",
+      "matched",
+    ]) {
       if (typeof item?.[key] === "boolean") {
         return item[key] ? "correct" : "incorrect";
       }
@@ -457,7 +576,14 @@ function resolveEvaluationStatus(modelResult) {
   });
 
   if (syllableStatuses.includes("incorrect")) return "incorrect";
-  if (syllableStatuses.length && syllableStatuses.every((status) => status === "correct")) return "correct";
+
+  if (
+    syllableStatuses.length &&
+    syllableStatuses.every((status) => status === "correct")
+  ) {
+    return "correct";
+  }
+
   return "pending";
 }
 
@@ -468,16 +594,12 @@ async function processAudioResult(
 ) {
   const modelResult = await evaluateWavWithModel(recordedWav, word);
 
-  // Jangan masukkan hasil dari request sesi lama ke sesi yang baru diulang.
   if (sessionId !== state.sessionId) return;
 
   const syllables = Array.isArray(modelResult.syllables)
     ? modelResult.syllables
     : [];
 
-  // Ubah keluaran numerik GOP/GOT menjadi diagnosis yang mudah dipahami.
-  // Nilai GOP/GOT tetap digunakan oleh backend/model, tetapi tidak ditampilkan
-  // sebagai angka pada ringkasan latihan.
   const scoreText = syllables
     .map((item) => {
       const hanzi = String(item.hanzi || word.hanzi || "Suku kata");
@@ -500,7 +622,7 @@ async function processAudioResult(
         item.status === "correct" ||
         (item.gop_status === "correct" && item.got_status === "correct")
       ) {
-        return `${hanzi}: pelafalan dan nada benar`;
+        return `${hanzi}: pelafalan dan nada tepat`;
       }
 
       if (item.status === "incorrect") {
@@ -511,14 +633,27 @@ async function processAudioResult(
     })
     .join(" | ");
 
+  // Tentukan status evaluasi
+  const evaluationStatus = resolveEvaluationStatus(modelResult);
+
+  const statusConfig = {
+    correct: "Tepat",
+    incorrect: "Tidak Tepat",
+    pending: "Belum Dinilai",
+  };
+
+  const statusText = statusConfig[evaluationStatus] || statusConfig.pending;
+
+  // Simpan hasil tes
   state.testCount += 1;
 
   state.testResults.push({
     number: state.testCount,
+    phase: practicePhase,
     wordId: word.id_kata,
     hanzi: word.hanzi,
     pinyin: normalizeNFC(word.pinyin),
-    status: resolveEvaluationStatus(modelResult),
+    status: evaluationStatus,
     scoreText:
       scoreText || "Rincian pelafalan atau nada belum tersedia dari model.",
     score: Number(modelResult.score || 0),
@@ -530,28 +665,29 @@ async function processAudioResult(
 
   updateTestProgress();
 
-  if (state.testCount >= 10) {
+  // Tampilkan toast sesuai hasil evaluasi.
+  // true  = merah (Tidak Tepat)
+  // false = hijau (Tepat atau Belum Dinilai)
+  const isIncorrect = evaluationStatus === "incorrect";
+
+  toast(
+    `Rekaman mikrofon: tes ${state.testCount} dari ${getSessionQuestionCount()} selesai (${statusText.toLowerCase()}).`,
+    isIncorrect,
+  );
+
+  // Tampilkan hasil akhir setelah seluruh soal pada level ini selesai.
+  if (state.testCount >= getSessionQuestionCount()) {
     await finishTestSession(sessionId);
     return;
   }
 
+  // Pindah ke kata berikutnya
   if (state.words.length > 0) {
     state.wordIndex = (state.wordIndex + 1) % state.words.length;
   }
 
   renderWord();
   setRecordState("Siap merekam");
-
-  const statusText =
-    modelResult.status === "correct"
-      ? "cocok"
-      : modelResult.status === "incorrect"
-        ? "tidak cocok"
-        : "belum dinilai";
-
-  toast(
-    `Rekaman mikrofon: tes ${state.testCount} dari 10 selesai (${statusText}).`,
-  );
 }
 
 function getUserMediaWithTimeout(constraints, timeoutMs = 30000) {
@@ -572,7 +708,6 @@ function getUserMediaWithTimeout(constraints, timeoutMs = 30000) {
       .then((stream) => {
         window.clearTimeout(timeoutId);
 
-        // Jika izin baru diberikan setelah timeout, jangan biarkan mikrofon aktif.
         if (settled) {
           stream.getTracks().forEach((track) => track.stop());
           return;
@@ -586,10 +721,21 @@ function getUserMediaWithTimeout(constraints, timeoutMs = 30000) {
         if (settled) return;
         settled = true;
 
-        if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
-          reject(new Error("Akses mikrofon ditolak. Izinkan mikrofon untuk situs ini."));
+        if (
+          error?.name === "NotAllowedError" ||
+          error?.name === "PermissionDeniedError"
+        ) {
+          reject(
+            new Error(
+              "Akses mikrofon ditolak. Izinkan mikrofon untuk situs ini.",
+            ),
+          );
         } else if (error?.name === "NotFoundError") {
-          reject(new Error("Mikrofon tidak ditemukan. Periksa perangkat input audio."));
+          reject(
+            new Error(
+              "Mikrofon tidak ditemukan. Periksa perangkat input audio.",
+            ),
+          );
         } else {
           reject(error);
         }
@@ -609,20 +755,22 @@ async function stopRecordingAndProcess() {
   const rate = state.sampleRate;
   const chunks = state.samples;
   state.samples = [];
+
   setRecordState("Menyiapkan audio untuk penilaian…");
 
   try {
-    // Letakkan cleanup di dalam try agar finally tetap berjalan jika cleanup gagal.
     await cleanupAudio();
     if (sessionId !== state.sessionId) return;
 
     const totalSamples = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+
     if (!totalSamples) {
       throw new Error("Tidak ada audio yang terekam. Coba rekam ulang.");
     }
 
     const merged = new Float32Array(totalSamples);
     let offset = 0;
+
     for (const chunk of chunks) {
       merged.set(chunk, offset);
       offset += chunk.length;
@@ -630,6 +778,7 @@ async function stopRecordingAndProcess() {
 
     const wav = encodeWav(downsample(merged, rate, 16000), 16000);
     const word = state.words[state.wordIndex];
+
     if (!word) {
       throw new Error("Kata acuan tidak tersedia.");
     }
@@ -637,7 +786,8 @@ async function stopRecordingAndProcess() {
     if (sessionId !== state.sessionId) return;
 
     setAudioPreview(wav);
-    setRecordState("Menilai rekaman dengan Hybrid DNN-HMM…");
+    setRecordState("Menilai rekaman…");
+
     await processAudioResult(wav, word, sessionId);
   } catch (error) {
     if (sessionId === state.sessionId) {
@@ -645,13 +795,12 @@ async function stopRecordingAndProcess() {
       setRecordState("Siap merekam");
     }
   } finally {
-    // Selalu pulihkan kontrol untuk sesi yang sama, termasuk setelah timeout/error.
     if (sessionId === state.sessionId) {
       state.busy = false;
 
       setRecordingControls("ready");
 
-      if (state.testCount < 10) {
+      if (!sessionFinalized && !bonusOfferPending && state.testCount < getSessionQuestionCount()) {
         setRecordState("Siap merekam");
       }
     }
@@ -659,70 +808,157 @@ async function stopRecordingAndProcess() {
 }
 
 async function finishTestSession(sessionId = state.sessionId) {
-  if (sessionId !== state.sessionId) return;
+  if (sessionId !== state.sessionId || sessionFinalized) return;
 
-  const correct = state.testResults.filter(
-    (result) => result.status === "correct",
-  ).length;
+  // Setelah tes reguler selesai, tawarkan bonus jika jawaban tepat di bawah ambang.
+  if (practicePhase === "regular") {
+    regularWords = [...state.words];
+    const correct = state.testResults.filter(
+      (result) => result.status === "correct",
+    ).length;
 
-  const incorrect = state.testResults.filter(
-    (result) => result.status === "incorrect",
-  ).length;
+    if (correct < getBonusThreshold()) {
+      showBonusOffer();
+      return;
+    }
+  }
 
-  const pending = state.testResults.filter(
-    (result) => result.status === "pending",
-  ).length;
+  await finalizeTestSession(sessionId);
+}
 
+function showBonusOffer() {
+  removeBonusOffer();
+  bonusOfferPending = true;
+  setRecordingControls("ready");
+  updateTestProgress();
+
+  const panel = $("#evalUnavailablePanel");
+  const offer = document.createElement("section");
+  offer.id = "bonusOffer";
+  offer.className = "bonus-offer";
+  offer.innerHTML = `
+    <div class="bonus-offer__content">
+      <span class="bonus-offer__eyebrow">Tantangan tambahan</span>
+      <h3>Ambil Level Bonus?</h3>
+      <p>Jawaban tepat pada tes reguler belum mencapai ${getBonusThreshold()} soal. Kamu dapat mencoba hingga ${BONUS_QUESTION_COUNT} soal tambahan.</p>
+      <div class="bonus-offer__actions">
+        <button type="button" id="takeBonusBtn" class="btn-primary">Ambil Level Bonus</button>
+        <button type="button" id="skipBonusBtn" class="btn-secondary">Lewati</button>
+      </div>
+    </div>`;
+
+  panel.appendChild(offer);
+  panel.classList.remove("hidden");
+  $("#levelPicker").classList.add("hidden");
+  $(".practice-layout").classList.add("hidden");
+
+  $("#takeBonusBtn").addEventListener("click", startBonusSession, { once: true });
+  $("#skipBonusBtn").addEventListener("click", async () => {
+    if (!bonusOfferPending) return;
+    bonusOfferPending = false;
+    removeBonusOffer();
+    await finalizeTestSession(state.sessionId);
+  }, { once: true });
+
+  offer.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function startBonusSession() {
+  if (!bonusOfferPending || sessionFinalized) return;
+
+  const sessionId = state.sessionId;
+  const takeButton = $("#takeBonusBtn");
+  const skipButton = $("#skipBonusBtn");
+  if (takeButton) takeButton.disabled = true;
+  if (skipButton) skipButton.disabled = true;
+
+  try {
+    const candidates = await api(
+      `/api/kata-acuan/acak/${encodeURIComponent(state.levelId)}?jumlah=${BONUS_QUESTION_COUNT * 3}`,
+    );
+    if (sessionId !== state.sessionId) return;
+
+    const usedIds = new Set(regularWords.map((word) => String(word.id_kata ?? "")).filter(Boolean));
+    const usedHanzi = new Set(regularWords.map((word) => String(word.hanzi ?? "").trim()).filter(Boolean));
+    const uniqueWords = (Array.isArray(candidates) ? candidates : []).filter((word) => {
+      const id = String(word.id_kata ?? "");
+      const hanzi = String(word.hanzi ?? "").trim();
+      if (!hanzi || usedHanzi.has(hanzi) || (id && usedIds.has(id))) return false;
+      usedHanzi.add(hanzi);
+      if (id) usedIds.add(id);
+      return true;
+    }).slice(0, BONUS_QUESTION_COUNT);
+
+    if (!uniqueWords.length) {
+      throw new Error("Kata bonus tidak tersedia. Silakan lewati bonus untuk menyimpan hasil reguler.");
+    }
+
+    bonusQuestionCount = uniqueWords.length;
+    practicePhase = "bonus";
+    bonusOfferPending = false;
+    state.words = uniqueWords;
+    state.wordIndex = 0;
+
+    removeBonusOffer();
+    $("#evalUnavailablePanel").classList.add("hidden");
+    $(".practice-layout").classList.remove("hidden");
+    $("#levelPicker").classList.add("hidden");
+
+    updateTestProgress();
+    renderWord();
+    setRecordState("Siap merekam · Level Bonus");
+    setRecordingControls("ready");
+    toast(`Level Bonus dimulai: ${bonusQuestionCount} soal tambahan.`);
+  } catch (error) {
+    if (sessionId !== state.sessionId) return;
+    if (takeButton) takeButton.disabled = false;
+    if (skipButton) skipButton.disabled = false;
+    toast(error.message || "Gagal memuat soal bonus.", true);
+  }
+}
+
+async function finalizeTestSession(sessionId = state.sessionId) {
+  if (sessionId !== state.sessionId || sessionFinalized || bonusOfferPending) return;
+  sessionFinalized = true;
+
+  const results = [...state.testResults];
+  const correct = results.filter((result) => result.status === "correct").length;
+  const incorrect = results.filter((result) => result.status === "incorrect").length;
+  const pending = results.filter((result) => result.status === "pending").length;
   const assessed = correct + incorrect;
-
+  const total = results.length;
   const score = assessed ? Math.round((correct / assessed) * 100) : null;
 
-  $("#resultScore").textContent = score == null ? "—" : String(score);
+  results.forEach((result, index) => { result.number = index + 1; });
 
+  const resultTitle = $("#evalUnavailablePanel h2");
+  if (resultTitle) resultTitle.textContent = `Ringkasan ${total} tes`;
+  const repeatButton = $("#repeatBtn");
+  if (repeatButton) repeatButton.textContent = `Ulangi ${regularQuestionCount || getCurrentQuestionCount()} Tes`;
+
+  $("#resultScore").textContent = score == null ? "-" : String(score);
   $("#resultCorrect").textContent = String(correct);
   $("#resultIncorrect").textContent = String(incorrect);
   $("#resultPending").textContent = String(pending);
 
-  $("#detailsList").innerHTML = state.testResults
-    .map((result) => {
-      const rowClass =
-        result.status === "correct"
-          ? "correct"
-          : result.status === "incorrect"
-            ? "incorrect"
-            : "pending";
-
-      const label =
-        result.status === "correct"
-          ? "✓ Tepat"
-          : result.status === "incorrect"
-            ? "✕ Kurang Tepat"
-            : "Belum dinilai";
-
-      return `
-        <div class="detail-row ${rowClass}">
-          <span class="result-number">
-            ${String(result.number).padStart(2, "0")}
-          </span>
-          <div class="result-word">
-            <strong class="detail-hanzi">
-              ${escapeHtml(result.hanzi)}
-            </strong>
-            <span class="detail-pinyin">
-              ${escapeHtml(result.pinyin)}
-            </span>
-            <small class="recognition-text">
-              ${escapeHtml(result.scoreText || "Belum ada rincian kesalahan.")}
-            </small>
-          </div>
-          <span class="status-tag">${label}</span>
+  $("#detailsList").innerHTML = results.map((result) => {
+    const rowClass = result.status === "correct" ? "correct" : result.status === "incorrect" ? "incorrect" : "pending";
+    const label = result.status === "correct" ? "✓ Tepat" : result.status === "incorrect" ? "✕ Tidak Tepat" : "Belum Dinilai";
+    const bonusLabel = result.phase === "bonus" ? '<small class="bonus-result-label">Bonus</small>' : "";
+    return `
+      <div class="detail-row ${rowClass}">
+        <span class="result-number">${String(result.number).padStart(2, "0")}</span>
+        <div class="result-word">
+          <strong class="detail-hanzi">${escapeHtml(result.hanzi)}</strong>
+          <span class="detail-pinyin">${escapeHtml(result.pinyin)}</span>
+          ${bonusLabel}
+          <small class="recognition-text">${escapeHtml(result.scoreText || "Belum ada rincian kesalahan.")}</small>
         </div>
-      `;
-    })
-    .join("");
+        <span class="status-tag">${label}</span>
+      </div>`;
+  }).join("");
 
   let saveMessage = "";
-
   if (score != null && state.user?.id_pengguna && state.levelId) {
     try {
       await api("/api/riwayat-latihan", {
@@ -735,241 +971,261 @@ async function finishTestSession(sessionId = state.sessionId) {
           jumlah_kurang_tepat: incorrect,
         }),
       });
-
       saveMessage = " Ringkasan sesi disimpan.";
+      try {
+        await loadLevelProgress();
+        renderLevels();
+      } catch (progressError) {
+        console.error("Gagal memperbarui progres level:", progressError);
+      }
     } catch (error) {
       saveMessage = ` Hasil tampil di sini, tetapi riwayat tidak tersimpan: ${error.message}`;
     }
   }
 
-  // Jika pengguna sudah memulai ulang sesi, jangan tampilkan hasil sesi sebelumnya.
   if (sessionId !== state.sessionId) return;
-
-  $("#resultNotice").textContent =
-    "Sesi selesai" +
-    saveMessage;
+  const pendingNotice = pending > 0 ? ` ${pending} tes berstatus Belum Dinilai sehingga tidak dihitung sebagai jawaban tepat atau tidak tepat.` : "";
+  const bonusNotice = practicePhase === "bonus" ? " Dengan Level Bonus." : " Tanpa Level Bonus.";
+  $("#resultNotice").textContent = `Sesi selesai.${bonusNotice}${saveMessage}${pendingNotice}`;
 
   $("#levelPicker").classList.add("hidden");
   $(".practice-layout").classList.add("hidden");
   $("#evalUnavailablePanel").classList.remove("hidden");
-
-  $("#evalUnavailablePanel").scrollIntoView({
-    behavior: "smooth",
-    block: "start",
-  });
-
-  await loadStats();
-  if (sessionId !== state.sessionId) return;
-
-  toast("10 tes selesai. Hasil pelafalan ditampilkan.");
+  updateTestProgress();
+  $("#evalUnavailablePanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  toast(`${total} tes selesai. Hasil pelafalan ditampilkan.`);
 }
 
 export async function initPracticePage() {
-$("#prevWord").addEventListener("click", () => {
-  if (state.wordIndex > 0) {
-    state.wordIndex--;
-    renderWord();
-  }
-});
+  $("#prevWord").addEventListener("click", () => {
+    if (state.wordIndex > 0) {
+      state.wordIndex--;
+      renderWord();
+    }
+  });
 
-$("#nextWord").addEventListener("click", () => {
-  if (state.wordIndex < state.words.length - 1) {
-    state.wordIndex++;
-    renderWord();
-  }
-});
-$("#listenBtn").addEventListener("click", () => {
-  const word = state.words[state.wordIndex];
+  $("#nextWord").addEventListener("click", () => {
+    if (state.wordIndex < state.words.length - 1) {
+      state.wordIndex++;
+      renderWord();
+    }
+  });
 
-  if (!word) {
-    return toast("Tidak ada kata yang dapat diputar.", true);
-  }
+  $("#listenBtn").addEventListener("click", () => {
+    const word = state.words[state.wordIndex];
 
-  if (
-    !("speechSynthesis" in window) ||
-    !("SpeechSynthesisUtterance" in window)
-  ) {
-    return toast(
-      "Fitur suara tidak tersedia di browser atau perangkat ini.",
-      true,
-    );
-  }
-
-  window.speechSynthesis.cancel();
-
-  const utterance = new SpeechSynthesisUtterance(word.hanzi);
-
-  utterance.lang = "zh-CN";
-  utterance.rate = 0.82;
-
-  const voices = window.speechSynthesis.getVoices();
-
-  const chineseVoice = voices.find((voice) => /^zh(-|_|$)/i.test(voice.lang));
-
-  if (chineseVoice) {
-    utterance.voice = chineseVoice;
-  }
-
-  utterance.onerror = () => {
-    toast("Suara Mandarin tidak tersedia di browser/perangkat ini.", true);
-  };
-
-  window.speechSynthesis.speak(utterance);
-});
-$("#recordBtn").addEventListener("click", async () => {
-  // Tombol yang sama berfungsi sebagai tombol berhenti saat sedang merekam.
-  if (state.recording) {
-    await stopRecordingAndProcess();
-    return;
-  }
-
-  if (state.busy || state.requestingRecording) return;
-
-  if (state.testCount >= 10) {
-    return toast(
-      "10 tes sudah selesai. Pilih Ulangi 10 Tes untuk memulai lagi.",
-      true,
-    );
-  }
-
-  if (!state.words.length || !state.words[state.wordIndex]) {
-    return toast("Tidak ada kata untuk direkam.", true);
-  }
-
-  if (!navigator.mediaDevices?.getUserMedia) {
-    return toast("Browser tidak mendukung perekaman mikrofon.", true);
-  }
-
-  const sessionId = state.sessionId;
-  state.requestingRecording = true;
-  setRecordingControls("requesting");
-  setRecordState("Meminta akses mikrofon…");
-
-  try {
-    const stream = await getUserMediaWithTimeout(
-      {
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      },
-      30000,
-    );
-
-    // Jangan gunakan stream dari sesi lama jika pengguna berpindah/mengulang halaman.
-    if (sessionId !== state.sessionId) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
+    if (!word) {
+      return toast("Tidak ada kata yang dapat diputar.", true);
     }
 
-    state.mediaStream = stream;
-
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) {
-      throw new Error("Browser tidak mendukung perekaman audio.");
+    if (
+      !("speechSynthesis" in window) ||
+      !("SpeechSynthesisUtterance" in window)
+    ) {
+      return toast(
+        "Fitur suara tidak tersedia di browser atau perangkat ini.",
+        true,
+      );
     }
 
-    state.audioContext = new AudioCtx();
-    await state.audioContext.resume();
+    window.speechSynthesis.cancel();
 
-    if (sessionId !== state.sessionId) {
-      await cleanupAudio();
-      return;
+    const utterance = new SpeechSynthesisUtterance(word.hanzi);
+
+    utterance.lang = "zh-CN";
+    utterance.rate = 0.82;
+
+    const voices = window.speechSynthesis.getVoices();
+
+    const chineseVoice = voices.find((voice) => /^zh(-|_|$)/i.test(voice.lang));
+
+    if (chineseVoice) {
+      utterance.voice = chineseVoice;
     }
 
-    state.sampleRate = state.audioContext.sampleRate;
-    state.samples = [];
-    state.source = state.audioContext.createMediaStreamSource(state.mediaStream);
-    state.processor = state.audioContext.createScriptProcessor(4096, 1, 1);
-
-    state.processor.onaudioprocess = (event) => {
-      if (state.recording && sessionId === state.sessionId) {
-        state.samples.push(
-          new Float32Array(event.inputBuffer.getChannelData(0)),
-        );
-      }
+    utterance.onerror = () => {
+      toast("Suara Mandarin tidak tersedia di perangkat ini.", true);
     };
 
-    const mute = state.audioContext.createGain();
-    mute.gain.value = 0;
+    window.speechSynthesis.speak(utterance);
+  });
 
-    state.source.connect(state.processor);
-    state.processor.connect(mute);
-    mute.connect(state.audioContext.destination);
-
-    state.recording = true;
-    setRecordingControls("recording");
-
-    setRecordState(`Merekam tes ${state.testCount + 1} dari 10…`, true);
-    toast("Perekaman dimulai.");
-  } catch (error) {
-    if (sessionId === state.sessionId) {
-      state.recording = false;
-      await cleanupAudio();
-      toast(error.message || "Tidak dapat mengakses mikrofon.", true);
-      setRecordState("Siap merekam");
+  $("#recordBtn").addEventListener("click", async () => {
+    if (state.recording) {
+      await stopRecordingAndProcess();
+      return;
     }
-  } finally {
-    // Sesi baru mengatur kontrolnya sendiri; proses lama tidak boleh menimpanya.
-    if (sessionId === state.sessionId) {
-      state.requestingRecording = false;
-      if (!state.recording && !state.busy) {
-        setRecordingControls("ready");
+
+    if (state.busy || state.requestingRecording) return;
+
+    if (sessionFinalized || bonusOfferPending || state.testCount >= getSessionQuestionCount()) {
+      return toast(
+        `${getSessionQuestionCount()} tes sudah selesai atau menunggu pilihan bonus. Pilih Ulangi Tes untuk memulai lagi.`,
+        true,
+      );
+    }
+
+    if (!state.words.length || !state.words[state.wordIndex]) {
+      return toast("Tidak ada kata untuk direkam.", true);
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return toast("Browser tidak mendukung perekaman mikrofon.", true);
+    }
+
+    const sessionId = state.sessionId;
+    state.requestingRecording = true;
+
+    setRecordingControls("requesting");
+    setRecordState("Meminta akses mikrofon…");
+
+    try {
+      const stream = await getUserMediaWithTimeout(
+        {
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        },
+        30000,
+      );
+
+      if (sessionId !== state.sessionId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      state.mediaStream = stream;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+      if (!AudioCtx) {
+        throw new Error("Browser tidak mendukung perekaman audio.");
+      }
+
+      state.audioContext = new AudioCtx();
+      await state.audioContext.resume();
+
+      if (sessionId !== state.sessionId) {
+        await cleanupAudio();
+        return;
+      }
+
+      state.sampleRate = state.audioContext.sampleRate;
+      state.samples = [];
+
+      state.source = state.audioContext.createMediaStreamSource(
+        state.mediaStream,
+      );
+      state.processor = state.audioContext.createScriptProcessor(4096, 1, 1);
+
+      state.processor.onaudioprocess = (event) => {
+        if (state.recording && sessionId === state.sessionId) {
+          state.samples.push(
+            new Float32Array(event.inputBuffer.getChannelData(0)),
+          );
+        }
+      };
+
+      const mute = state.audioContext.createGain();
+      mute.gain.value = 0;
+
+      state.source.connect(state.processor);
+      state.processor.connect(mute);
+      mute.connect(state.audioContext.destination);
+
+      state.recording = true;
+
+      setRecordingControls("recording");
+      setRecordState(
+        `Merekam ${practicePhase === "bonus" ? "tes bonus" : "tes"} ${state.testCount + 1} dari ${getSessionQuestionCount()}…`,
+        true,
+      );
+
+      toast("Perekaman dimulai.");
+    } catch (error) {
+      if (sessionId === state.sessionId) {
+        state.recording = false;
+
+        await cleanupAudio();
+
+        toast(error.message || "Tidak dapat mengakses mikrofon.", true);
+        setRecordState("Siap merekam");
+      }
+    } finally {
+      if (sessionId === state.sessionId) {
+        state.requestingRecording = false;
+
+        if (!state.recording && !state.busy) {
+          setRecordingControls("ready");
+        }
       }
     }
-  }
-});
+  });
 
-$("#repeatBtn").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  if (button.dataset.restarting === "true") return;
+  $("#repeatBtn").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
 
-  button.dataset.restarting = "true";
-  button.disabled = true;
-  try {
-    await startTestSession();
-  } finally {
-    // Lepas lock cepat; sessionId menjaga proses lama agar tidak mengubah UI baru.
-    window.setTimeout(() => {
-      button.dataset.restarting = "false";
-      button.disabled = false;
-    }, 300);
-  }
-});
+    if (button.dataset.restarting === "true") return;
 
-async function finishPracticeAndOpenHistory() {
-  if (state.testCount < 10) {
-    toast(
-      "Selesaikan 10 tes terlebih dahulu untuk membuka riwayat sesi ini.",
-      true,
+    button.dataset.restarting = "true";
+    button.disabled = true;
+
+    try {
+      await startTestSession();
+    } finally {
+      window.setTimeout(() => {
+        button.dataset.restarting = "false";
+        button.disabled = false;
+      }, 300);
+    }
+  });
+
+  async function finishPracticeAndOpenHistory() {
+    if (!sessionFinalized) {
+      toast(
+        bonusOfferPending
+          ? "Pilih Ambil Level Bonus atau Lewati terlebih dahulu."
+          : `Selesaikan ${getSessionQuestionCount()} tes terlebih dahulu untuk membuka riwayat sesi ini.`,
+        true,
+      );
+
+      return;
+    }
+
+    if (state.busy) {
+      toast("Sedang memproses tes terakhir. Tunggu sampai hasil muncul.", true);
+      return;
+    }
+
+    if (state.recording) {
+      state.recording = false;
+      await cleanupAudio();
+    }
+
+    setRecordingControls("ready");
+
+    sessionStorage.setItem(
+      FLASH_MESSAGE_KEY,
+      "Sesi selesai. Riwayat latihan dibuka.",
     );
 
-    return;
+    navigate("history");
   }
 
-  if (state.busy) {
-    toast("Sedang memproses tes terakhir. Tunggu sampai hasil muncul.", true);
+  $("#finishBtn").addEventListener("click", finishPracticeAndOpenHistory);
 
-    return;
-  }
+  $("#chooseLevelBtn")?.addEventListener("click", async () => {
+    await startTestSession();
+    $("#levelPicker")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
 
-  if (state.recording) {
-    state.recording = false;
-
-    await cleanupAudio();
-  }
-
-  setRecordingControls("ready");
-
-  sessionStorage.setItem(FLASH_MESSAGE_KEY, "Sesi selesai. Riwayat latihan dibuka.");
-  navigate("history");
-}
-
-$("#finishBtn").addEventListener("click", finishPracticeAndOpenHistory);
-
-$("#finishPracticeBtn").addEventListener("click", finishPracticeAndOpenHistory);
+  $("#finishPracticeBtn").addEventListener(
+    "click",
+    finishPracticeAndOpenHistory,
+  );
 
   await startTestSession();
 }

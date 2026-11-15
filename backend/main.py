@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from .database import get_db
 from .models import KataAcuan, LevelLatihan, Pengguna, RiwayatLatihan
@@ -128,7 +130,7 @@ def register(data: PenggunaRegister, db: DbSession):
     pengguna = Pengguna(
         nama_pengguna=data.nama_pengguna,
         email=email,
-        kata_sandi=data.kata_sandi,  # plaintext: hanya untuk demo lokal
+        kata_sandi=data.kata_sandi,  
     )
     db.add(pengguna)
     try:
@@ -472,6 +474,52 @@ def create_riwayat(data: RiwayatLatihanCreate, db: DbSession):
         raise HTTPException(status_code=500, detail=detail) from exc
 
 
+
+# -------------------- PROGRES LEVEL --------------------
+@app.get("/api/progres-level/pengguna/{id_pengguna}", tags=["Progres Level"])
+def get_progres_level(id_pengguna: int, db: DbSession):
+    pengguna = db.get(Pengguna, id_pengguna)
+    if not pengguna:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan")
+
+    levels = list(db.scalars(select(LevelLatihan).order_by(LevelLatihan.id_level)).all())
+
+    histories = list(
+        db.scalars(
+            select(RiwayatLatihan).where(RiwayatLatihan.id_pengguna == id_pengguna)
+        ).all()
+    )
+
+    completed_ids = set()
+
+    for index, level in enumerate(levels):
+        target = (index + 1) * 10
+
+        for history in histories:
+            total_answered = history.jumlah_tepat + history.jumlah_kurang_tepat
+
+            if history.id_level == level.id_level and total_answered == target:
+                completed_ids.add(level.id_level)
+                break
+
+    result = []
+
+    for index, level in enumerate(levels):
+        completed = level.id_level in completed_ids
+        previous_completed = index == 0 or levels[index - 1].id_level in completed_ids
+
+        result.append({
+            "id_level": level.id_level,
+            "nama_level": level.nama_level,
+            "jumlah_soal": (index + 1) * 10,
+            "status_selesai": completed,
+            "terkunci": not previous_completed,
+            "dapat_diakses": previous_completed or completed,
+        })
+
+    return result
+
+
 @app.get("/api/riwayat-latihan/pengguna/{id_pengguna}", response_model=list[RiwayatLatihanOut], tags=["Riwayat Latihan"])
 def list_riwayat_pengguna(
     id_pengguna: int,
@@ -498,6 +546,27 @@ def get_riwayat(id_riwayat: int, db: DbSession):
         raise HTTPException(status_code=404, detail="Riwayat latihan tidak ditemukan")
     return riwayat
 
+# -------------------- ABOUT PAGE --------------------
+
+@app.get("/about", tags=["Frontend"], include_in_schema=False)
+def about():
+    about_file = STATIC_DIR / "about.html"
+
+    if not about_file.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Halaman About tidak ditemukan."
+        )
+
+    return FileResponse(about_file)
+
 
 # UI assets use the same origin as the API, so local development does not require CORS.
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+STATIC_DIR = PROJECT_DIR / "frontend"
+
+app.mount(
+    "/static",
+    StaticFiles(directory=str(STATIC_DIR)),
+    name="static"
+)
