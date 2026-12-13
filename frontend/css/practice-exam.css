@@ -1,0 +1,181 @@
+/* Gaya tambahan: ujian bertingkat, latihan bebas, arti otomatis. */
+
+/* Pilihan mode */
+#practicePage .mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  margin: 0 0 20px;
+  padding: 4px;
+  border: 1px solid var(--line, #e7ebf2);
+  border-radius: 12px;
+  background: #f4f6fb;
+}
+#practicePage .mode-btn {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted, #758196);
+  font: 700 12px "Manrope", sans-serif;
+  cursor: pointer;
+}
+#practicePage .mode-btn.active {
+  background: #fff;
+  color: var(--blue, #3766e8);
+  box-shadow: 0 2px 8px rgba(31, 47, 79, 0.08);
+}
+#practicePage .mode-btn.is-locked { opacity: 0.6; }
+
+/* Latihan bebas */
+#practicePage .free-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 18px 20px;
+  border-radius: 14px;
+}
+#practicePage .free-controls h3 { margin: 0 0 4px; font-size: 15px; }
+#practicePage .free-controls p { margin: 0; font-size: 12px; max-width: 460px; }
+#practicePage .free-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#practicePage .free-form label { font-size: 12px; font-weight: 700; }
+#practicePage .free-form select,
+#practicePage .free-form input {
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line, #e7ebf2);
+  border-radius: 9px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+#practicePage .free-form input { width: 110px; }
+
+/* Level terkunci pada mode ujian */
+#practicePage .level-option.locked small { color: #b4533d; }
+
+/* Indikator passing grade */
+#practicePage .exam-status {
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid #e1e8fa;
+  border-radius: 12px;
+  background: #f6f8ff;
+}
+#practicePage .exam-status__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #4a5a78;
+}
+#practicePage .exam-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fff3d6;
+  color: #967326;
+  font-size: 11px;
+}
+#practicePage .exam-badge.reached { background: #e3f7eb; color: #138653; }
+#practicePage .exam-meter {
+  position: relative;
+  height: 8px;
+  margin-top: 10px;
+  overflow: visible;
+  border-radius: 999px;
+  background: #e3e8f3;
+}
+#practicePage .exam-meter > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #3766e8, #7f9cff);
+  transition: width 0.25s ease;
+}
+#practicePage .exam-meter.reached > span { background: linear-gradient(90deg, #159b64, #5fd39a); }
+#practicePage .exam-meter > i {
+  position: absolute;
+  top: -4px;
+  left: 60%;
+  width: 2px;
+  height: 16px;
+  background: #d34553;
+}
+
+/* Arti otomatis di bawah Hanzi dan Pinyin */
+#practicePage .meaning-box {
+  width: 100%;
+  max-width: 480px;
+  margin: 14px auto 18px;
+  padding: 14px 18px;
+  border: 1px solid #e1e8fa;
+  border-radius: 14px;
+  background: #f6f8ff;
+  text-align: center;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.6;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+#practicePage .meaning-box .meaning-label {
+  display: block;
+  margin-bottom: 3px;
+  color: #8490a2;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+#practicePage .meaning-box strong {
+  display: block;
+  color: #334155;
+  font-size: 17px;
+  font-weight: 700;
+}
+#practicePage .meaning-loading { color: #8490a2; font-size: 12px; }
+#practicePage .meaning-box.is-error {
+  border-color: #f2d2d7;
+  background: #fff9f9;
+  color: #ce3d4d;
+}
+#practicePage .meaning-box.is-error strong { color: #ce3d4d; }
+
+/* Rincian ujian resmi di panel hasil */
+#practicePage .exam-breakdown {
+  display: grid;
+  gap: 8px;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#practicePage .exam-breakdown li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid #e9edf4;
+  border-radius: 11px;
+  background: #f8faff;
+  font-size: 13px;
+}
+#practicePage .exam-breakdown li strong { text-align: right; }
+#practicePage .exam-breakdown li.status-pass { border-color: #cdeedd; background: #f3fbf6; color: #138653; }
+#practicePage .exam-breakdown li.status-fail { border-color: #f2d2d7; background: #fff9f9; color: #ce3d4d; }
+
+/* Panel tawaran bonus */
+#bonusHost .bonus-offer { margin: 0 0 20px; }
+#bonusHost .bonus-offer__facts { margin: 0 auto 18px; color: #4a3c5a; font-size: 13px; line-height: 1.8; }
+
+@media (max-width: 650px) {
+  #practicePage .free-controls { padding: 16px; }
+  #practicePage .free-form { width: 100%; }
+  #practicePage .free-form select,
+  #practicePage .free-form input,
+  #practicePage .free-form .btn { width: 100%; }
+  #practicePage .meaning-box { margin: 12px auto 16px; padding: 12px 14px; }
+}

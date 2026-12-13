@@ -12,147 +12,378 @@ import {
 } from "./utils.js";
 import { FLASH_MESSAGE_KEY, EVALUATION_TIMEOUT_MS } from "./config.js";
 
-// Progres level dibaca dari riwayat latihan yang tersimpan di backend.
-let completedLevelIds = new Set();
+/* ============================================================
+   STATE MODUL LATIHAN
+   - mode "exam": ujian resmi (soal, nilai, bonus, kelulusan dihitung BACKEND)
+   - mode "free": latihan bebas (tidak ada passing grade, tidak disimpan)
+============================================================ */
+const PASSING_PERCENT = 60;
+const TRANSLATE_TIMEOUT_MS = 90000;
 
-// Konfigurasi Level Bonus: maksimal lima soal tambahan.
-const BONUS_QUESTION_COUNT = 5;
-let practicePhase = "regular";
-let regularQuestionCount = 0;
-let bonusQuestionCount = 0;
-let regularWords = [];
-let bonusOfferPending = false;
-let sessionFinalized = false;
+let mode = "exam";
+let levelRows = [];
+let freeUnlocked = false;
+let session = null;
+let progress = null;
+let phase = "idle";
+let phaseTotal = 0;
+let phaseDone = 0;
+let answeredIds = new Set();
+let offerPending = false;
+let finalized = false;
 
-function getSessionQuestionCount() {
-  return regularQuestionCount +
-    (practicePhase === "bonus" ? bonusQuestionCount : 0);
-}
+// Cache hanya berlaku selama halaman latihan terbuka.
+const meaningCache = new Map();
+let meaningRequestId = 0;
 
-function getBonusThreshold() {
-  const index = state.levels.findIndex(
-    (level) => Number(level.id_level) === Number(state.levelId),
-  );
-  return (index >= 0 ? index + 1 : 1) * 5;
-}
+const userId = () => Number(state.user?.id_pengguna);
+const currentWord = () => state.words[state.wordIndex] || null;
 
-function removeBonusOffer() {
-  $("#bonusOffer")?.remove();
-}
-
-function getCurrentQuestionCount() {
-  const index = state.levels.findIndex(
-    (level) => Number(level.id_level) === Number(state.levelId),
-  );
-  return index >= 0 ? (index + 1) * 10 : 10;
-}
-
-async function loadLevelProgress() {
-  if (!state.user?.id_pengguna) {
-    completedLevelIds = new Set();
-    return;
-  }
-
-  const rows = await api(
-    `/api/progres-level/pengguna/${encodeURIComponent(state.user.id_pengguna)}`,
-  );
-
-  completedLevelIds = new Set(
-    (Array.isArray(rows) ? rows : [])
-      .filter((item) => item.status_selesai)
-      .map((item) => Number(item.id_level)),
-  );
+/* ============================================================
+   TAMPILAN UMUM
+============================================================ */
+function phaseLabel() {
+  if (phase === "bonus") return "Bonus";
+  if (phase === "free") return "Latihan";
+  return "Soal";
 }
 
 function updateTestProgress() {
-  const total = getSessionQuestionCount() || getCurrentQuestionCount();
+  const total = phaseTotal;
   const node = $("#testProgress");
 
-  if (node) node.textContent = `Tes ${state.testCount} dari ${total}`;
+  if (node) {
+    node.textContent = total
+      ? `${phaseLabel()} ${phaseDone} dari ${total}`
+      : "Belum dimulai";
+  }
 
   const progressBar = $("#testProgressBar");
   if (progressBar) {
-    progressBar.style.width = `${Math.min(100, (state.testCount / total) * 100)}%`;
+    progressBar.style.width = `${total ? Math.min(100, (phaseDone / total) * 100) : 0}%`;
   }
 
-  const progressTrack = $(".test-progress-track");
-  if (progressTrack) {
-    progressTrack.setAttribute("aria-valuemax", String(total));
-    progressTrack.setAttribute("aria-valuenow", String(state.testCount));
+  const track = $(".test-progress-track");
+  if (track) {
+    track.setAttribute("aria-valuemax", String(total || 1));
+    track.setAttribute("aria-valuenow", String(phaseDone));
   }
 
-  const finishPracticeButton = $("#finishPracticeBtn");
-  if (finishPracticeButton) {
-    const complete = sessionFinalized;
-    finishPracticeButton.disabled = !complete;
-    finishPracticeButton.textContent = complete
-      ? "Selesai · Buka Riwayat →"
-      : `Selesaikan ${total} Tes (${state.testCount}/${total})`;
-    finishPracticeButton.title = complete
-      ? "Buka riwayat latihan"
-      : `Selesaikan ${total - state.testCount} tes lagi untuk membuka riwayat`;
-    finishPracticeButton.setAttribute("aria-label", finishPracticeButton.title);
-    finishPracticeButton.classList.toggle("is-ready", complete);
+  const button = $("#finishPracticeBtn");
+  if (button) {
+    button.disabled = !finalized;
+    button.textContent = finalized
+      ? mode === "free"
+        ? "Selesai · Ke Beranda →"
+        : "Selesai · Buka Riwayat →"
+      : total
+        ? `Selesaikan ${phaseLabel().toLowerCase()} (${phaseDone}/${total})`
+        : "Selesaikan Tes";
+    button.title = finalized
+      ? "Lanjutkan"
+      : "Aktif setelah seluruh soal pada sesi ini selesai";
+    button.classList.toggle("is-ready", finalized);
   }
+}
+
+function updateExamStatus() {
+  const box = $("#examStatus");
+  if (!box) return;
+
+  if (mode !== "exam" || !progress) {
+    box.classList.add("hidden");
+    return;
+  }
+
+  box.classList.remove("hidden");
+  const bonusText = progress.benar_bonus ? ` + bonus ${progress.benar_bonus}` : "";
+  $("#examStatusText").textContent =
+    `Jawaban benar: ${progress.benar_utama}${bonusText} · Minimal ${progress.minimal_benar} dari ${progress.total_soal} (${PASSING_PERCENT}%)`;
+
+  const badge = $("#examStatusBadge");
+  const reached = Boolean(progress.mencapai_minimum);
+  badge.textContent = reached
+    ? "Target 60% tercapai ✓"
+    : `Kurang ${progress.kekurangan} jawaban benar`;
+  badge.classList.toggle("reached", reached);
+
+  $("#examMeterFill").style.width =
+    `${Math.min(100, (progress.kredit / progress.total_soal) * 100)}%`;
+  $(".exam-meter")?.classList.toggle("reached", reached);
 }
 
 function resetResultView(showResult = false) {
   $("#levelPicker").classList.toggle("hidden", showResult);
   $(".practice-layout").classList.toggle("hidden", showResult);
   $("#evalUnavailablePanel").classList.toggle("hidden", !showResult);
+  $("#bonusHost").classList.add("hidden");
+  $("#bonusHost").innerHTML = "";
+  $(".mode-switch")?.classList.toggle("hidden", showResult);
+  $("#freeControls").classList.toggle("hidden", showResult || mode !== "free");
 }
 
-// Gunakan SATU tombol untuk mulai dan berhenti merekam.
-function setRecordingControls(mode = "ready") {
-  const button = $("#recordBtn");
-  if (!button) return;
+function updateModeUi() {
+  $("#modeExamBtn").classList.toggle("active", mode === "exam");
+  $("#modeFreeBtn").classList.toggle("active", mode === "free");
+  $("#modeExamBtn").setAttribute("aria-selected", String(mode === "exam"));
+  $("#modeFreeBtn").setAttribute("aria-selected", String(mode === "free"));
+  $("#modeFreeBtn").classList.toggle("is-locked", !freeUnlocked);
 
-  const title = button.querySelector("strong");
-  const hint = button.querySelector("small");
-  const icon = button.querySelector(".round-icon");
-  const complete = sessionFinalized || bonusOfferPending || state.testCount >= getSessionQuestionCount();
+  const lock = $("#modeFreeLock");
+  if (lock) lock.classList.toggle("hidden", freeUnlocked);
 
-  button.classList.remove("hidden");
-  button.style.removeProperty("display");
-  button.classList.toggle("is-recording", mode === "recording");
-
-  if (mode === "requesting") {
-    button.disabled = true;
-    if (icon) icon.textContent = "🎙";
-    if (title) title.textContent = "Menyiapkan Mikrofon…";
-    if (hint) hint.textContent = "Izinkan akses mikrofon untuk melanjutkan";
-    return;
-  }
-
-  if (mode === "recording") {
-    button.disabled = false;
-    if (icon) icon.textContent = "■";
-    if (title) title.textContent = "Berhenti & Nilai";
-    if (hint)
-      hint.textContent = "Tekan tombol ini setelah selesai mengucapkan kata";
-    button.setAttribute("aria-label", "Berhenti merekam dan nilai pelafalan");
-    return;
-  }
-
-  if (mode === "processing") {
-    button.disabled = true;
-    if (icon) icon.textContent = "…";
-    if (title) title.textContent = "Menilai Rekaman…";
-    if (hint) hint.textContent = "Tunggu hasil sebelum tes berikutnya";
-    button.setAttribute("aria-label", "Rekaman sedang dinilai");
-    return;
-  }
-
-  button.classList.remove("is-recording");
-  button.classList.toggle("hidden", complete);
-  button.disabled = complete;
-  if (icon) icon.textContent = "🎙";
-  if (title) title.textContent = "Mulai Merekam";
-  if (hint) hint.textContent = "Ucapkan kata di layar";
-  button.setAttribute("aria-label", "Mulai merekam pelafalan");
+  $("#freeControls").classList.toggle("hidden", mode !== "free");
+  $("#levelHint").textContent =
+    mode === "exam"
+      ? "Nilai minimal untuk lulus: 60%."
+      : "Pilih level HSK, tentukan jumlah kata, lalu tekan Mulai Latihan.";
 }
 
-async function startTestSession() {
+/* ============================================================
+   PROGRES LEVEL (dibaca dari backend)
+============================================================ */
+async function loadLevelProgress() {
+  if (!state.user?.id_pengguna) {
+    levelRows = [];
+    freeUnlocked = false;
+    return;
+  }
+
+  const rows = await api(
+    `/api/progres-level/pengguna/${encodeURIComponent(userId())}`,
+  );
+  levelRows = Array.isArray(rows) ? rows : [];
+  freeUnlocked = levelRows.length > 0 && levelRows.every((row) => row.status_selesai);
+  state.levels = levelRows;
+}
+
+function renderLevels() {
+  const picker = $("#levelPicker");
+
+  if (!levelRows.length) {
+    picker.innerHTML =
+      '<p class="muted">API belum mengembalikan daftar level latihan.</p>';
+    return;
+  }
+
+  picker.innerHTML = levelRows
+    .map((row, index) => {
+      const id = Number(row.id_level);
+      const selected = id === Number(state.levelId) ? " selected" : "";
+      const locked = mode === "exam" ? row.terkunci : !freeUnlocked;
+      const number = String(index + 1).padStart(2, "0");
+      const name = escapeHtml(row.nama_level || `Level ${index + 1}`);
+
+      let status;
+      if (mode === "free") {
+        status = freeUnlocked
+          ? `HSK ${id} · ${row.jumlah_kata_tersedia} kata`
+          : "Lulus semua level dulu";
+      } else if (row.terkunci) {
+        status = `Capai ${PASSING_PERCENT}% di Level ${id - 1}`;
+      } else if (row.status_selesai) {
+        status = `HSK ${id} · Lulus · Bisa diulang`;
+      } else {
+        status = `HSK ${id} · ${row.jumlah_soal} soal · Terbuka`;
+      }
+
+      return `
+        <button
+          class="level-option${selected}${locked ? " locked" : ""}${row.status_selesai ? " completed" : ""}"
+          data-level="${id}"
+          type="button"
+          ${locked ? 'disabled aria-disabled="true"' : ""}
+        >
+          <span>${number}</span>
+          <strong>${name}</strong>
+          <small>${escapeHtml(status)}</small>
+        </button>`;
+    })
+    .join("");
+
+  $$('[data-level]').forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      const id = Number(button.dataset.level);
+
+      if (mode === "exam") {
+        await startExam(id);
+      } else {
+        state.levelId = id;
+        renderLevels();
+        updateFreeHint();
+      }
+    });
+  });
+}
+
+function updateFreeHint() {
+  const row = levelRows.find((r) => Number(r.id_level) === Number(state.levelId));
+  const hint = $("#freeHint");
+  if (!hint) return;
+
+  hint.textContent = row
+    ? `Level ${row.id_level} (HSK ${row.id_level}) memiliki ${row.jumlah_kata_tersedia} kata. Hasil latihan bebas tidak memengaruhi nilai ujian maupun level.`
+    : "Pilih level terlebih dahulu.";
+}
+
+/* ============================================================
+   ARTI OTOMATIS (ARGOS TRANSLATE OFFLINE)
+============================================================ */
+function hideMeaning() {
+  // Naikkan ID agar respons terjemahan sebelumnya tidak dapat mengubah tampilan.
+  meaningRequestId += 1;
+
+  const box = $("#meaningBox");
+  if (box) {
+    box.classList.add("hidden");
+    box.classList.remove("is-error");
+    box.innerHTML = "";
+  }
+}
+
+function renderMeaning(data) {
+  const box = $("#meaningBox");
+  if (!box) return;
+
+  box.classList.remove("hidden", "is-error");
+  box.innerHTML = `
+    <span class="meaning-label">ARTI BAHASA INDONESIA</span>
+    <strong>${escapeHtml(data.arti)}</strong>
+  `;
+}
+
+async function loadMeaning(word) {
+  if (!word || !word.hanzi) return;
+
+  const box = $("#meaningBox");
+  if (!box) return;
+
+  const key = String(word.hanzi).trim();
+  const requestId = ++meaningRequestId;
+
+  const isCurrentWord = () => {
+    const current = currentWord();
+    return (
+      requestId === meaningRequestId &&
+      current?.hanzi === key &&
+      String(current?.id_kata) === String(word.id_kata)
+    );
+  };
+
+  // Jika kata yang sama pernah diterjemahkan, gunakan cache halaman.
+  if (meaningCache.has(key)) {
+    renderMeaning(meaningCache.get(key));
+    return;
+  }
+
+  box.classList.remove("hidden", "is-error");
+  box.innerHTML = '<span class="meaning-loading">Menerjemahkan arti...</span>';
+
+  try {
+    const res = await api("/api/terjemah", {
+      method: "POST",
+      body: JSON.stringify({ hanzi: key }),
+      timeoutMs: TRANSLATE_TIMEOUT_MS,
+    });
+
+    if (!isCurrentWord()) return;
+
+    const arti = String(res?.arti || "").trim();
+    if (!arti) {
+      throw new Error("Terjemahan tidak tersedia.");
+    }
+
+    const data = {
+      arti,
+      inggris: res.arti_inggris || "",
+    };
+
+    meaningCache.set(key, data);
+    renderMeaning(data);
+  } catch (error) {
+    if (!isCurrentWord()) return;
+
+    box.classList.remove("hidden");
+    box.classList.add("is-error");
+    box.innerHTML = `
+      <strong>Arti belum tersedia</strong>
+      <span class="meaning-loading">${escapeHtml(error.message || "Terjadi masalah saat menerjemahkan.")}</span>
+      <button id="retryMeaning" class="text-button" type="button">Coba terjemahkan lagi</button>
+    `;
+    $("#retryMeaning")?.addEventListener("click", () => loadMeaning(word), { once: true });
+
+    console.warn("Terjemahan gagal:", error.message);
+  }
+}
+
+/* ============================================================
+   KATA TARGET
+============================================================ */
+function renderWord() {
+  const word = currentWord();
+
+  if (!word) {
+    hideMeaning();
+
+    const message =
+      phase === "idle" && mode === "free"
+        ? "Pilih level, atur jumlah kata, lalu tekan Mulai Latihan."
+        : "Tidak ada kata acuan yang dapat ditampilkan.";
+
+    $("#wordDisplay").innerHTML = `<span class="meaning">${escapeHtml(message)}</span>`;
+    $("#wordCounter").textContent = "0 kata";
+    $("#prevWord").disabled = true;
+    $("#nextWord").disabled = true;
+    updateTestProgress();
+    return;
+  }
+
+  const done = answeredIds.has(word.id_kata);
+
+  $("#wordDisplay").innerHTML = `
+    <span class="hanzi">${escapeHtml(word.hanzi)}</span>
+    <span class="pinyin">${escapeHtml(normalizeNFC(word.pinyin))}</span>
+    <span class="meaning">${done ? "Kata ini sudah dijawab. Lanjut ke kata berikutnya." : "Ucapkan kata di atas"}</span>
+  `;
+
+  // Arti diminta otomatis setiap kali target kata berubah.
+  loadMeaning(word);
+
+  $("#wordCounter").textContent =
+    `Kata ${state.wordIndex + 1} dari ${state.words.length}`;
+
+  $("#prevWord").disabled = state.wordIndex === 0;
+  $("#nextWord").disabled = state.wordIndex >= state.words.length - 1;
+
+  updateTestProgress();
+  setRecordingControls("ready");
+}
+
+function goToNextUnanswered() {
+  const n = state.words.length;
+  for (let step = 1; step <= n; step++) {
+    const i = (state.wordIndex + step) % n;
+    if (!answeredIds.has(state.words[i].id_kata)) {
+      state.wordIndex = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+/* ============================================================
+   PERSIAPAN SESI
+============================================================ */
+function removeBonusOffer() {
+  const host = $("#bonusHost");
+  if (host) {
+    host.innerHTML = "";
+    host.classList.add("hidden");
+  }
+}
+
+async function prepareSessionUi() {
   const sessionId = (state.sessionId || 0) + 1;
   state.sessionId = sessionId;
 
@@ -162,7 +393,6 @@ async function startTestSession() {
   state.samples = [];
 
   await cleanupAudio();
-  if (sessionId !== state.sessionId) return;
 
   const sampleAudio = $("#sampleAudio");
   if (sampleAudio) {
@@ -179,193 +409,385 @@ async function startTestSession() {
 
   state.testCount = 0;
   state.testResults = [];
-  practicePhase = "regular";
-  regularQuestionCount = getCurrentQuestionCount();
-  bonusQuestionCount = 0;
-  regularWords = [];
-  bonusOfferPending = false;
-  sessionFinalized = false;
+  state.words = [];
+  state.wordIndex = 0;
+  session = null;
+  progress = null;
+  phase = "idle";
+  phaseTotal = 0;
+  phaseDone = 0;
+  answeredIds = new Set();
+  offerPending = false;
+  finalized = false;
+
   removeBonusOffer();
+  hideMeaning();
+  updateExamStatus();
   updateTestProgress();
-  setRecordingControls("ready");
   resetResultView(false);
   setRecordState("Siap merekam");
-
-  await loadLevelsAndWords();
-  if (sessionId !== state.sessionId) return;
-
-  setRecordingControls("ready");
-  resetResultView(false);
-  setRecordState("Siap merekam");
+  return sessionId;
 }
 
-async function loadLevelsAndWords() {
+/* ============================================================
+   UJIAN RESMI
+============================================================ */
+async function startExam(levelId) {
+  const sid = await prepareSessionUi();
+  state.levelId = levelId;
+  $("#wordCounter").textContent = "Menyiapkan soal…";
+
   try {
-    if (!state.levels.length) {
-      const levels = await api("/api/level-latihan");
-
-      if (!Array.isArray(levels)) {
-        throw new Error("API level tidak mengembalikan daftar level.");
-      }
-
-      state.levels = levels;
-
-      if (
-        !state.levelId ||
-        !levels.some((item) => Number(item.id_level) === Number(state.levelId))
-      ) {
-        state.levelId = levels.length ? Number(levels[0].id_level) : null;
-      }
-    }
-
     await loadLevelProgress();
-    renderLevels();
+    if (sid !== state.sessionId) return;
 
-    await loadWords();
+    const data = await api("/api/ujian/mulai", {
+      method: "POST",
+      body: JSON.stringify({ id_pengguna: userId(), id_level: levelId }),
+    });
+    if (sid !== state.sessionId) return;
+
+    session = data;
+    progress = data.progres;
+    phase = "utama";
+    phaseTotal = data.soal.length;
+    phaseDone = 0;
+    state.words = data.soal;
+    state.wordIndex = 0;
   } catch (error) {
+    if (sid !== state.sessionId) return;
+    state.words = [];
+    phase = "idle";
     toast(error.message, true);
   }
+
+  renderLevels();
+  updateExamStatus();
+  renderWord();
+  setRecordingControls("ready");
 }
 
-function renderLevels() {
-  const picker = $("#levelPicker");
+function showBonusOffer() {
+  offerPending = true;
+  setRecordingControls("ready");
 
-  if (!state.levels.length) {
-    picker.innerHTML =
-      '<p class="muted">API belum mengembalikan daftar level latihan.</p>';
-    return;
+  const host = $("#bonusHost");
+  const p = progress;
+  host.innerHTML = `
+    <section class="bonus-offer">
+      <div class="bonus-offer__content">
+        <span class="bonus-offer__eyebrow">Kesempatan perbaikan</span>
+        <h3>Ambil Soal Bonus?</h3>
+        <p class="bonus-offer__facts">
+          Nilai saat ini: ${p.nilai_utama}% (${p.benar_utama}/${p.total_soal} benar).<br />
+          Kredit kelulusan: ${p.kredit} · Minimal: ${p.minimal_benar}.<br />
+          Kekurangan: <strong>${p.kekurangan}</strong> jawaban benar.
+        </p>
+        <p>Kamu akan mendapat ${p.kekurangan} soal bonus. Setiap jawaban bonus yang benar menambah kredit kelulusan.</p>
+        <div class="bonus-offer__actions">
+          <button type="button" id="takeBonusBtn" class="btn-primary">Ambil ${p.kekurangan} Soal Bonus</button>
+          <button type="button" id="skipBonusBtn" class="btn-secondary">Selesai Tanpa Bonus</button>
+        </div>
+      </div>
+    </section>`;
+  host.classList.remove("hidden");
+  $(".practice-layout").classList.add("hidden");
+  $("#levelPicker").classList.add("hidden");
+
+  $("#takeBonusBtn").addEventListener("click", startBonus, { once: true });
+  $("#skipBonusBtn").addEventListener("click", () => finalizeExam(state.sessionId), { once: true });
+  host.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function showSaveRetry(message) {
+  const host = $("#bonusHost");
+  host.innerHTML = `
+    <section class="bonus-offer">
+      <div class="bonus-offer__content">
+        <h3>Hasil belum tersimpan</h3>
+        <p>${escapeHtml(message)}</p>
+        <div class="bonus-offer__actions">
+          <button type="button" id="retrySaveBtn" class="btn-primary">Coba Simpan Lagi</button>
+        </div>
+      </div>
+    </section>`;
+  host.classList.remove("hidden");
+  $(".practice-layout").classList.add("hidden");
+  $("#retrySaveBtn").addEventListener("click", () => finalizeExam(state.sessionId), { once: true });
+}
+
+async function startBonus() {
+  const sid = state.sessionId;
+  try {
+    const data = await api(`/api/ujian/${encodeURIComponent(session.session_id)}/bonus`, {
+      method: "POST",
+      body: JSON.stringify({ id_pengguna: userId() }),
+    });
+    if (sid !== state.sessionId) return;
+
+    progress = data.progres;
+    phase = "bonus";
+    phaseTotal = data.soal.length;
+    phaseDone = 0;
+    answeredIds = new Set();
+    state.words = data.soal;
+    state.wordIndex = 0;
+    offerPending = false;
+
+    removeBonusOffer();
+    $(".practice-layout").classList.remove("hidden");
+    $("#levelPicker").classList.add("hidden");
+    updateExamStatus();
+    renderWord();
+    setRecordState("Siap merekam · Soal Bonus");
+    toast(`Soal bonus dimulai: ${data.jumlah} soal. Jawaban benar menambah kredit kelulusan.`);
+  } catch (error) {
+    toast(error.message || "Gagal memuat soal bonus.", true);
+    showBonusOffer();
   }
+}
 
-  picker.innerHTML = state.levels
-    .map((level, index) => {
-      const id = Number(level.id_level);
-      const selected = id === Number(state.levelId) ? " selected" : "";
-      const completed = completedLevelIds.has(id);
+async function finalizeExam(sid = state.sessionId) {
+  if (sid !== state.sessionId || finalized) return;
 
-      const previousLevelId =
-        index > 0 ? Number(state.levels[index - 1].id_level) : null;
+  try {
+    const result = await api(`/api/ujian/${encodeURIComponent(session.session_id)}/selesai`, {
+      method: "POST",
+      body: JSON.stringify({ id_pengguna: userId() }),
+    });
+    if (sid !== state.sessionId) return;
 
-      const locked = index > 0 && !completedLevelIds.has(previousLevelId);
+    finalized = true;
+    offerPending = false;
+    removeBonusOffer();
+    renderExamResult(result);
 
-      const name = escapeHtml(level.nama_level || `Level ${index + 1}`);
-      const number = String(index + 1).padStart(2, "0");
-      const questionCount = (index + 1) * 10;
+    try {
+      await loadLevelProgress();
+      renderLevels();
+    } catch (progressError) {
+      console.warn("Gagal memperbarui status level:", progressError.message);
+    }
+  } catch (error) {
+    if (sid !== state.sessionId) return;
+    toast(error.message, true);
+    showSaveRetry(error.message);
+  }
+}
 
-      const status = completed
-        ? "Selesai · Bisa diulang"
-        : locked
-          ? "Selesaikan level sebelumnya"
-          : `${questionCount} soal · Terbuka`;
+/* ============================================================
+   HASIL (ujian resmi dan latihan bebas)
+============================================================ */
+function fillDetailList() {
+  const results = state.testResults;
+  $("#detailsList").innerHTML = results
+    .map((result, index) => {
+      const rowClass =
+        result.status === "correct" ? "correct" : result.status === "incorrect" ? "incorrect" : "pending";
+      const label =
+        result.status === "correct" ? "✓ Tepat" : result.status === "incorrect" ? "✕ Tidak Tepat" : "Belum Dinilai";
+      const bonusLabel = result.phase === "bonus" ? '<small class="bonus-result-label">Bonus</small>' : "";
 
       return `
-        <button
-          class="level-option${selected}${locked ? " locked" : ""}${completed ? " completed" : ""}"
-          data-level="${id}"
-          type="button"
-          ${locked ? 'disabled aria-disabled="true"' : ""}
-        >
-          <span>${number}</span>
-          <strong>${name}</strong>
-          <small>${escapeHtml(status)}</small>
-        </button>
-      `;
+      <div class="detail-row ${rowClass}">
+        <span class="result-number">${String(index + 1).padStart(2, "0")}</span>
+        <div class="result-word">
+          <strong class="detail-hanzi">${escapeHtml(result.hanzi)}</strong>
+          <span class="detail-pinyin">${escapeHtml(result.pinyin)}</span>
+          ${bonusLabel}
+          <small class="recognition-text">${escapeHtml(result.scoreText || "Belum ada rincian kesalahan.")}</small>
+        </div>
+        <span class="status-tag">${label}</span>
+      </div>`;
     })
     .join("");
 
-  $$("[data-level]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      if (button.disabled) return;
-
-      state.levelId = Number(button.dataset.level);
-      state.testCount = 0;
-      state.testResults = [];
-      practicePhase = "regular";
-      regularQuestionCount = getCurrentQuestionCount();
-      bonusQuestionCount = 0;
-      regularWords = [];
-      bonusOfferPending = false;
-      sessionFinalized = false;
-      removeBonusOffer();
-
-      updateTestProgress();
-      resetResultView(false);
-      renderLevels();
-
-      await loadWords();
-    });
-  });
+  const correct = results.filter((r) => r.status === "correct").length;
+  const incorrect = results.filter((r) => r.status === "incorrect").length;
+  const pending = results.filter((r) => r.status === "pending").length;
+  $("#resultCorrect").textContent = String(correct);
+  $("#resultIncorrect").textContent = String(incorrect);
+  $("#resultPending").textContent = String(pending);
 }
 
-async function loadWords() {
-  if (state.levelId == null) {
-    $("#wordCounter").textContent = "Belum ada level";
+function showResultPanel() {
+  $("#levelPicker").classList.add("hidden");
+  $(".practice-layout").classList.add("hidden");
+  $("#freeControls").classList.add("hidden");
+  $(".mode-switch")?.classList.add("hidden");
+  $("#evalUnavailablePanel").classList.remove("hidden");
+  setRecordingControls("ready");
+  updateTestProgress();
+  $("#evalUnavailablePanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
-    $("#wordDisplay").innerHTML =
-      '<span class="meaning">Pilih level latihan yang tersedia.</span>';
+function renderExamResult(r) {
+  $("#resultEyebrow").textContent = "UJIAN SELESAI";
+  $("#resultTitle").textContent = `Hasil Ujian Level ${r.id_level} (HSK ${r.id_level})`;
+  $("#resultSubtitle").textContent = `Passing grade ${PASSING_PERCENT}% · minimal ${r.minimal_benar} dari ${r.total_soal} jawaban benar.`;
+  $("#resultScore").textContent = String(Math.round(r.nilai_kelulusan));
 
-    return;
+  const rows = [
+    ["Nilai ujian utama", `${r.nilai_utama}%`],
+    ["Jawaban benar ujian utama", `${r.benar_utama}/${r.total_soal}`],
+    ["Soal bonus", String(r.total_bonus)],
+    ["Kredit jawaban benar bonus", String(r.kredit_bonus)],
+    ["Nilai kelulusan setelah bonus", `${r.nilai_kelulusan}%`],
+  ];
+  const list = $("#examBreakdown");
+  list.innerHTML =
+    rows.map(([k, v]) => `<li><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></li>`).join("") +
+    `<li class="${r.lulus ? "status-pass" : "status-fail"}"><span>Status</span><strong>${r.lulus ? "LULUS" : "BELUM LULUS"}</strong></li>`;
+  list.classList.remove("hidden");
+
+  $("#resultNotice").textContent =
+    `${r.pesan}${r.tersimpan ? " Hasil tersimpan di riwayat." : ""}` +
+    (r.lulus ? "" : ` Kekurangan: ${r.kekurangan} jawaban benar.`);
+
+  $("#repeatBtn").textContent = "Ulangi Ujian";
+  $("#finishBtn").textContent = "Selesai · Buka Riwayat →";
+  fillDetailList();
+  showResultPanel();
+  toast(r.lulus ? "Ujian selesai. Status: LULUS." : "Ujian selesai. Status: BELUM LULUS.", !r.lulus);
+}
+
+function finishFree() {
+  finalized = true;
+  const results = state.testResults;
+  const correct = results.filter((r) => r.status === "correct").length;
+  const incorrect = results.filter((r) => r.status === "incorrect").length;
+  const assessed = correct + incorrect;
+  const score = assessed ? Math.round((correct / assessed) * 100) : null;
+
+  $("#resultEyebrow").textContent = "LATIHAN BEBAS SELESAI";
+  $("#resultTitle").textContent = `Ringkasan latihan bebas · HSK ${state.levelId}`;
+  $("#resultSubtitle").textContent = "Latihan bebas tidak memiliki passing grade.";
+  $("#resultScore").textContent = score == null ? "-" : String(score);
+
+  const list = $("#examBreakdown");
+  list.innerHTML = `
+    <li><span>Jumlah kata dilatih</span><strong>${results.length}</strong></li>
+    <li><span>Pelafalan tepat</span><strong>${correct}</strong></li>
+    <li><span>Pelafalan tidak tepat</span><strong>${incorrect}</strong></li>`;
+  list.classList.remove("hidden");
+
+  $("#resultNotice").textContent =
+    "Latihan bebas tidak mengubah status level, tidak dihitung sebagai nilai ujian resmi, dan tidak disimpan ke riwayat resmi.";
+  $("#repeatBtn").textContent = "Latihan Lagi";
+  $("#finishBtn").textContent = "Selesai · Ke Beranda →";
+  fillDetailList();
+  showResultPanel();
+  toast(`Latihan selesai: ${correct} dari ${results.length} kata tepat.`);
+}
+
+/* ============================================================
+   LATIHAN BEBAS
+============================================================ */
+async function startFree() {
+  if (!freeUnlocked) {
+    return toast("Latihan Bebas terbuka setelah Level 1, 2, dan 3 berhasil dibuka.", true);
+  }
+  if (!state.levelId) return toast("Pilih level terlebih dahulu.", true);
+
+  const select = $("#freeCountSelect").value;
+  const count = select === "custom" ? Number($("#freeCountCustom").value) : Number(select);
+  if (!Number.isInteger(count) || count < 1) {
+    return toast("Masukkan jumlah kata berupa bilangan bulat minimal 1.", true);
   }
 
-  $("#wordCounter").textContent = "Memuat kata…";
-
+  const sid = await prepareSessionUi();
   try {
-    const words = await api(
-      `/api/kata-acuan/acak/${encodeURIComponent(state.levelId)}?jumlah=${getCurrentQuestionCount()}`,
+    const data = await api(
+      `/api/latihan-bebas/kata?id_pengguna=${encodeURIComponent(userId())}&id_level=${encodeURIComponent(state.levelId)}&jumlah=${encodeURIComponent(count)}`,
     );
+    if (sid !== state.sessionId) return;
 
-    state.words = Array.isArray(words) ? words : [];
+    state.words = data.soal;
     state.wordIndex = 0;
-
-    const requiredCount = getCurrentQuestionCount();
-
-    if (state.words.length < requiredCount) {
-      const availableCount = state.words.length;
-      state.words = [];
-      renderWord();
-
-      throw new Error(
-        `Kata pada level ini belum mencukupi. Dibutuhkan ${requiredCount} kata, tetapi database hanya menyediakan ${availableCount}.`,
-      );
-    }
-
+    phase = "free";
+    phaseTotal = data.soal.length;
+    phaseDone = 0;
     renderWord();
-
-    $("#evalUnavailablePanel").classList.add("hidden");
+    setRecordState("Siap merekam");
   } catch (error) {
-    state.words = [];
+    if (sid !== state.sessionId) return;
     renderWord();
-
     toast(error.message, true);
   }
 }
 
-function renderWord() {
-  const word = state.words[state.wordIndex];
+async function switchMode(next) {
+  if (next === mode) return;
+  if (next === "free" && !freeUnlocked) {
+    return toast("Latihan Bebas terbuka setelah Level 1, 2, dan 3 berhasil dibuka dengan nilai minimal 60%.", true);
+  }
 
-  if (!word) {
-    $("#wordDisplay").innerHTML =
-      '<span class="meaning">Tidak ada kata acuan pada level ini.</span>';
+  mode = next;
+  await prepareSessionUi();
+  updateModeUi();
+  renderLevels();
 
-    $("#wordCounter").textContent = "0 kata";
-    $("#prevWord").disabled = true;
-    $("#nextWord").disabled = true;
+  if (mode === "exam") {
+    await startExam(state.levelId || Number(levelRows[0]?.id_level) || 1);
+  } else {
+    if (!state.levelId) state.levelId = Number(levelRows[0]?.id_level) || 1;
+    renderLevels();
+    updateFreeHint();
+    renderWord();
+  }
+}
 
+/* ============================================================
+   PEREKAMAN AUDIO
+============================================================ */
+function setRecordingControls(ctl = "ready") {
+  const button = $("#recordBtn");
+  if (!button) return;
+
+  const title = button.querySelector("strong");
+  const hint = button.querySelector("small");
+  const icon = button.querySelector(".round-icon");
+  const word = currentWord();
+  const done = finalized || offerPending || phase === "idle" || phaseDone >= phaseTotal || !word;
+  const alreadyAnswered = Boolean(word) && answeredIds.has(word.id_kata);
+
+  button.classList.remove("hidden");
+  button.style.removeProperty("display");
+  button.classList.toggle("is-recording", ctl === "recording");
+
+  if (ctl === "requesting") {
+    button.disabled = true;
+    if (icon) icon.textContent = "🎙";
+    if (title) title.textContent = "Menyiapkan Mikrofon…";
+    if (hint) hint.textContent = "Izinkan akses mikrofon untuk melanjutkan";
     return;
   }
 
-  $("#wordDisplay").innerHTML = `
-    <span class="hanzi">${escapeHtml(word.hanzi)}</span>
-    <span class="pinyin">${escapeHtml(normalizeNFC(word.pinyin))}</span>
-    <span class="meaning">Ucapkan kata di atas</span>
-  `;
+  if (ctl === "recording") {
+    button.disabled = false;
+    if (icon) icon.textContent = "■";
+    if (title) title.textContent = "Berhenti & Nilai";
+    if (hint) hint.textContent = "Tekan tombol ini setelah selesai mengucapkan kata";
+    button.setAttribute("aria-label", "Berhenti merekam dan nilai pelafalan");
+    return;
+  }
 
-  $("#wordCounter").textContent =
-    `Kata ${state.wordIndex + 1} dari ${state.words.length}`;
+  if (ctl === "processing") {
+    button.disabled = true;
+    if (icon) icon.textContent = "…";
+    if (title) title.textContent = "Menilai Rekaman…";
+    if (hint) hint.textContent = "Tunggu hasil sebelum tes berikutnya";
+    button.setAttribute("aria-label", "Rekaman sedang dinilai");
+    return;
+  }
 
-  updateTestProgress();
-
-  $("#prevWord").disabled = state.wordIndex === 0;
-  $("#nextWord").disabled = state.wordIndex >= state.words.length - 1;
+  button.classList.remove("is-recording");
+  button.classList.toggle("hidden", done);
+  button.disabled = done || alreadyAnswered;
+  if (icon) icon.textContent = "🎙";
+  if (title) title.textContent = "Mulai Merekam";
+  if (hint) hint.textContent = alreadyAnswered ? "Kata ini sudah dijawab" : "Ucapkan kata di layar";
+  button.setAttribute("aria-label", "Mulai merekam pelafalan");
 }
 
 function downsample(input, fromRate, toRate) {
@@ -377,7 +799,6 @@ function downsample(input, fromRate, toRate) {
   for (let i = 0; i < out.length; i++) {
     const start = Math.floor(i * ratio);
     const end = Math.min(Math.floor((i + 1) * ratio), input.length);
-
     let sum = 0;
 
     for (let j = start; j < end; j++) {
@@ -402,10 +823,8 @@ function encodeWav(samples, sampleRate = 16000) {
 
   write(0, "RIFF");
   view.setUint32(4, 36 + samples.length * 2, true);
-
   write(8, "WAVE");
   write(12, "fmt ");
-
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
@@ -413,26 +832,36 @@ function encodeWav(samples, sampleRate = 16000) {
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
-
   write(36, "data");
   view.setUint32(40, samples.length * 2, true);
 
   let offset = 44;
-
   for (const value of samples) {
     const sample = Math.max(-1, Math.min(1, value));
-
     view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-
     offset += 2;
   }
 
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function evaluateWavWithModel(wav, word) {
-  const form = new FormData();
+function setAudioPreview(audioFile) {
+  if (state.recordingUrl) {
+    URL.revokeObjectURL(state.recordingUrl);
+  }
 
+  state.recordingUrl = URL.createObjectURL(audioFile);
+  const audio = $("#sampleAudio");
+  audio.src = state.recordingUrl;
+  audio.classList.remove("hidden");
+}
+
+/* ============================================================
+   EVALUASI
+============================================================ */
+async function evaluateWavWithModel(wav, word) {
+  // Dipakai oleh Latihan Bebas: endpoint /api/evaluate yang sudah ada.
+  const form = new FormData();
   form.append("file", wav, "practice.wav");
   form.append("hanzi", String(word.hanzi || ""));
   form.append("pinyin", String(word.pinyin || ""));
@@ -444,248 +873,121 @@ async function evaluateWavWithModel(wav, word) {
   });
 }
 
-function setAudioPreview(audioFile) {
-  if (state.recordingUrl) {
-    URL.revokeObjectURL(state.recordingUrl);
-  }
+async function evaluateExamAnswer(wav, word) {
+  // Ujian resmi: backend menilai rekaman dan menentukan benar/salah sendiri.
+  const form = new FormData();
+  form.append("file", wav, "practice.wav");
+  form.append("id_pengguna", String(userId()));
+  form.append("id_kata", String(word.id_kata));
 
-  state.recordingUrl = URL.createObjectURL(audioFile);
-
-  const audio = $("#sampleAudio");
-
-  audio.src = state.recordingUrl;
-  audio.classList.remove("hidden");
-}
-
-function normalizeEvaluationStatus(value) {
-  if (value === true) return "correct";
-  if (value === false) return "incorrect";
-
-  const status = String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replaceAll("_", " ")
-    .replaceAll("-", " ");
-
-  if (
-    [
-      "correct",
-      "benar",
-      "tepat",
-      "cocok",
-      "match",
-      "matched",
-      "pass",
-      "passed",
-      "accepted",
-      "acceptable",
-      "accurate",
-      "success",
-      "succeeded",
-      "all correct",
-    ].includes(status)
-  ) {
-    return "correct";
-  }
-
-  if (
-    [
-      "incorrect",
-      "salah",
-      "kurang tepat",
-      "tidak cocok",
-      "mismatch",
-      "unmatched",
-      "not matched",
-      "fail",
-      "failed",
-      "wrong",
-      "rejected",
-      "unacceptable",
-      "inaccurate",
-      "mispronounced",
-    ].includes(status)
-  ) {
-    return "incorrect";
-  }
-
-  return null;
+  return api(`/api/ujian/${encodeURIComponent(session.session_id)}/jawab`, {
+    method: "POST",
+    body: form,
+    timeoutMs: EVALUATION_TIMEOUT_MS,
+  });
 }
 
 function resolveEvaluationStatus(modelResult) {
-  const explicitStatusFields = [
-    modelResult?.status,
-    modelResult?.pronunciation_status,
-    modelResult?.result_status,
-    modelResult?.classification,
-    modelResult?.label,
-  ];
-
-  for (const value of explicitStatusFields) {
-    const status = normalizeEvaluationStatus(value);
-    if (status) return status;
-  }
-
-  for (const key of [
-    "is_correct",
-    "correct",
-    "passed",
-    "is_match",
-    "matched",
-  ]) {
-    if (typeof modelResult?.[key] === "boolean") {
-      return modelResult[key] ? "correct" : "incorrect";
-    }
-  }
-
-  const syllables = Array.isArray(modelResult?.syllables)
-    ? modelResult.syllables
-    : [];
-
-  if (!syllables.length) return "pending";
-
-  const syllableStatuses = syllables.map((item) => {
-    const candidates = [
-      item?.status,
-      item?.gop_status,
-      item?.got_status,
-      item?.pronunciation_status,
-      item?.tone_status,
-      item?.classification,
-      item?.label,
-    ];
-
-    const statuses = candidates.map(normalizeEvaluationStatus).filter(Boolean);
-
-    if (statuses.includes("incorrect")) return "incorrect";
-    if (statuses.includes("correct")) return "correct";
-
-    for (const key of [
-      "is_correct",
-      "correct",
-      "passed",
-      "is_match",
-      "matched",
-    ]) {
-      if (typeof item?.[key] === "boolean") {
-        return item[key] ? "correct" : "incorrect";
-      }
-    }
-
-    return "pending";
-  });
-
-  if (syllableStatuses.includes("incorrect")) return "incorrect";
-
-  if (
-    syllableStatuses.length &&
-    syllableStatuses.every((status) => status === "correct")
-  ) {
-    return "correct";
-  }
-
+  const value = String(modelResult?.status ?? "").trim().toLowerCase();
+  if (value === "correct") return "correct";
+  if (value === "incorrect") return "incorrect";
   return "pending";
 }
 
-async function processAudioResult(
-  recordedWav,
-  word,
-  sessionId = state.sessionId,
-) {
-  const modelResult = await evaluateWavWithModel(recordedWav, word);
+function describeSyllables(modelResult, word) {
+  const syllables = Array.isArray(modelResult?.syllables) ? modelResult.syllables : [];
 
-  if (sessionId !== state.sessionId) return;
-
-  const syllables = Array.isArray(modelResult.syllables)
-    ? modelResult.syllables
-    : [];
-
-  const scoreText = syllables
+  return syllables
     .map((item) => {
       const hanzi = String(item.hanzi || word.hanzi || "Suku kata");
       const pronunciationWrong = item.gop_status === "incorrect";
       const toneWrong = item.got_status === "incorrect";
 
-      if (pronunciationWrong && toneWrong) {
-        return `${hanzi}: pelafalan dan nada salah`;
-      }
-
-      if (pronunciationWrong) {
-        return `${hanzi}: pelafalan salah`;
-      }
-
-      if (toneWrong) {
-        return `${hanzi}: nada salah`;
-      }
-
-      if (
-        item.status === "correct" ||
-        (item.gop_status === "correct" && item.got_status === "correct")
-      ) {
+      if (pronunciationWrong && toneWrong) return `${hanzi}: pelafalan dan nada salah`;
+      if (pronunciationWrong) return `${hanzi}: pelafalan salah`;
+      if (toneWrong) return `${hanzi}: nada salah`;
+      if (item.status === "correct" || (item.gop_status === "correct" && item.got_status === "correct")) {
         return `${hanzi}: pelafalan dan nada tepat`;
       }
-
-      if (item.status === "incorrect") {
-        return `${hanzi}: ada kesalahan, tetapi jenisnya belum teridentifikasi`;
-      }
-
+      if (item.status === "incorrect") return `${hanzi}: ada kesalahan, tetapi jenisnya belum teridentifikasi`;
       return `${hanzi}: belum dapat dinilai`;
     })
     .join(" | ");
+}
 
-  // Tentukan status evaluasi
-  const evaluationStatus = resolveEvaluationStatus(modelResult);
+async function processAudioResult(recordedWav, word, sessionId = state.sessionId) {
+  let modelResult;
+  let evaluationStatus;
+  let outcome = null;
 
-  const statusConfig = {
+  if (phase === "free") {
+    modelResult = await evaluateWavWithModel(recordedWav, word);
+    evaluationStatus = resolveEvaluationStatus(modelResult);
+  } else {
+    outcome = await evaluateExamAnswer(recordedWav, word);
+    modelResult = outcome.hasil_evaluasi;
+    evaluationStatus = outcome.status === "correct" ? "correct" : "incorrect";
+  }
+
+  if (sessionId !== state.sessionId) return;
+
+  const statusText = {
     correct: "Tepat",
     incorrect: "Tidak Tepat",
     pending: "Belum Dinilai",
-  };
+  }[evaluationStatus];
 
-  const statusText = statusConfig[evaluationStatus] || statusConfig.pending;
-
-  // Simpan hasil tes
+  phaseDone += 1;
   state.testCount += 1;
+  answeredIds.add(word.id_kata);
 
   state.testResults.push({
-    number: state.testCount,
-    phase: practicePhase,
+    number: state.testResults.length + 1,
+    phase,
     wordId: word.id_kata,
     hanzi: word.hanzi,
     pinyin: normalizeNFC(word.pinyin),
     status: evaluationStatus,
-    scoreText:
-      scoreText || "Rincian pelafalan atau nada belum tersedia dari model.",
+    scoreText: describeSyllables(modelResult, word) || "Rincian pelafalan atau nada belum tersedia dari model.",
     score: Number(modelResult.score || 0),
-    gop: modelResult.gop,
-    got: modelResult.got,
-    thresholds: modelResult.thresholds || null,
-    modelWarning: modelResult.warning || "",
   });
 
+  if (outcome) {
+    progress = outcome.progres;
+    updateExamStatus();
+  }
   updateTestProgress();
 
-  // Tampilkan toast sesuai hasil evaluasi.
-  // true  = merah (Tidak Tepat)
-  // false = hijau (Tepat atau Belum Dinilai)
-  const isIncorrect = evaluationStatus === "incorrect";
-
   toast(
-    `Rekaman mikrofon: tes ${state.testCount} dari ${getSessionQuestionCount()} selesai (${statusText.toLowerCase()}).`,
-    isIncorrect,
+    `Soal ${phaseDone} dari ${phaseTotal} selesai (${statusText.toLowerCase()}).`,
+    evaluationStatus === "incorrect",
   );
 
-  // Tampilkan hasil akhir setelah seluruh soal pada level ini selesai.
-  if (state.testCount >= getSessionQuestionCount()) {
-    await finishTestSession(sessionId);
-    return;
+  if (outcome?.notif_minimum) {
+    toast(
+      phase === "bonus"
+        ? "Selamat! Kamu sudah mencapai nilai minimum 60%. Selesaikan seluruh soal bonus yang sedang berjalan."
+        : "Selamat! Kamu sudah mencapai nilai minimum 60%. Silakan lanjutkan latihan hingga seluruh soal selesai.",
+    );
   }
 
-  // Pindah ke kata berikutnya
-  if (state.words.length > 0) {
-    state.wordIndex = (state.wordIndex + 1) % state.words.length;
+  if (phase === "free") {
+    if (phaseDone >= phaseTotal) {
+      finishFree();
+      return;
+    }
+  } else {
+    if (outcome.aksi_berikutnya === "hasil") {
+      await finalizeExam(sessionId);
+      return;
+    }
+    if (outcome.aksi_berikutnya === "tawaran_bonus") {
+      showBonusOffer();
+      return;
+    }
   }
 
+  goToNextUnanswered();
   renderWord();
   setRecordState("Siap merekam");
 }
@@ -707,12 +1009,10 @@ function getUserMediaWithTimeout(constraints, timeoutMs = 30000) {
       .getUserMedia(constraints)
       .then((stream) => {
         window.clearTimeout(timeoutId);
-
         if (settled) {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
-
         settled = true;
         resolve(stream);
       })
@@ -721,21 +1021,10 @@ function getUserMediaWithTimeout(constraints, timeoutMs = 30000) {
         if (settled) return;
         settled = true;
 
-        if (
-          error?.name === "NotAllowedError" ||
-          error?.name === "PermissionDeniedError"
-        ) {
-          reject(
-            new Error(
-              "Akses mikrofon ditolak. Izinkan mikrofon untuk situs ini.",
-            ),
-          );
+        if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
+          reject(new Error("Akses mikrofon ditolak. Izinkan mikrofon untuk situs ini."));
         } else if (error?.name === "NotFoundError") {
-          reject(
-            new Error(
-              "Mikrofon tidak ditemukan. Periksa perangkat input audio.",
-            ),
-          );
+          reject(new Error("Mikrofon tidak ditemukan. Periksa perangkat input audio."));
         } else {
           reject(error);
         }
@@ -749,13 +1038,11 @@ async function stopRecordingAndProcess() {
   const sessionId = state.sessionId;
   state.busy = true;
   state.recording = false;
-
   setRecordingControls("processing");
 
   const rate = state.sampleRate;
   const chunks = state.samples;
   state.samples = [];
-
   setRecordState("Menyiapkan audio untuk penilaian…");
 
   try {
@@ -763,31 +1050,24 @@ async function stopRecordingAndProcess() {
     if (sessionId !== state.sessionId) return;
 
     const totalSamples = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-
     if (!totalSamples) {
       throw new Error("Tidak ada audio yang terekam. Coba rekam ulang.");
     }
 
     const merged = new Float32Array(totalSamples);
     let offset = 0;
-
     for (const chunk of chunks) {
       merged.set(chunk, offset);
       offset += chunk.length;
     }
 
     const wav = encodeWav(downsample(merged, rate, 16000), 16000);
-    const word = state.words[state.wordIndex];
-
-    if (!word) {
-      throw new Error("Kata acuan tidak tersedia.");
-    }
-
+    const word = currentWord();
+    if (!word) throw new Error("Kata acuan tidak tersedia.");
     if (sessionId !== state.sessionId) return;
 
     setAudioPreview(wav);
     setRecordState("Menilai rekaman…");
-
     await processAudioResult(wav, word, sessionId);
   } catch (error) {
     if (sessionId === state.sessionId) {
@@ -797,205 +1077,14 @@ async function stopRecordingAndProcess() {
   } finally {
     if (sessionId === state.sessionId) {
       state.busy = false;
-
       setRecordingControls("ready");
-
-      if (!sessionFinalized && !bonusOfferPending && state.testCount < getSessionQuestionCount()) {
-        setRecordState("Siap merekam");
-      }
     }
   }
 }
 
-async function finishTestSession(sessionId = state.sessionId) {
-  if (sessionId !== state.sessionId || sessionFinalized) return;
-
-  // Setelah tes reguler selesai, tawarkan bonus jika jawaban tepat di bawah ambang.
-  if (practicePhase === "regular") {
-    regularWords = [...state.words];
-    const correct = state.testResults.filter(
-      (result) => result.status === "correct",
-    ).length;
-
-    if (correct < getBonusThreshold()) {
-      showBonusOffer();
-      return;
-    }
-  }
-
-  await finalizeTestSession(sessionId);
-}
-
-function showBonusOffer() {
-  removeBonusOffer();
-  bonusOfferPending = true;
-  setRecordingControls("ready");
-  updateTestProgress();
-
-  const panel = $("#evalUnavailablePanel");
-  const offer = document.createElement("section");
-  offer.id = "bonusOffer";
-  offer.className = "bonus-offer";
-  offer.innerHTML = `
-    <div class="bonus-offer__content">
-      <span class="bonus-offer__eyebrow">Tantangan tambahan</span>
-      <h3>Ambil Level Bonus?</h3>
-      <p>Jawaban tepat pada tes reguler belum mencapai ${getBonusThreshold()} soal. Kamu dapat mencoba hingga ${BONUS_QUESTION_COUNT} soal tambahan.</p>
-      <div class="bonus-offer__actions">
-        <button type="button" id="takeBonusBtn" class="btn-primary">Ambil Level Bonus</button>
-        <button type="button" id="skipBonusBtn" class="btn-secondary">Lewati</button>
-      </div>
-    </div>`;
-
-  panel.appendChild(offer);
-  panel.classList.remove("hidden");
-  $("#levelPicker").classList.add("hidden");
-  $(".practice-layout").classList.add("hidden");
-
-  $("#takeBonusBtn").addEventListener("click", startBonusSession, { once: true });
-  $("#skipBonusBtn").addEventListener("click", async () => {
-    if (!bonusOfferPending) return;
-    bonusOfferPending = false;
-    removeBonusOffer();
-    await finalizeTestSession(state.sessionId);
-  }, { once: true });
-
-  offer.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-
-async function startBonusSession() {
-  if (!bonusOfferPending || sessionFinalized) return;
-
-  const sessionId = state.sessionId;
-  const takeButton = $("#takeBonusBtn");
-  const skipButton = $("#skipBonusBtn");
-  if (takeButton) takeButton.disabled = true;
-  if (skipButton) skipButton.disabled = true;
-
-  try {
-    const candidates = await api(
-      `/api/kata-acuan/acak/${encodeURIComponent(state.levelId)}?jumlah=${BONUS_QUESTION_COUNT * 3}`,
-    );
-    if (sessionId !== state.sessionId) return;
-
-    const usedIds = new Set(regularWords.map((word) => String(word.id_kata ?? "")).filter(Boolean));
-    const usedHanzi = new Set(regularWords.map((word) => String(word.hanzi ?? "").trim()).filter(Boolean));
-    const uniqueWords = (Array.isArray(candidates) ? candidates : []).filter((word) => {
-      const id = String(word.id_kata ?? "");
-      const hanzi = String(word.hanzi ?? "").trim();
-      if (!hanzi || usedHanzi.has(hanzi) || (id && usedIds.has(id))) return false;
-      usedHanzi.add(hanzi);
-      if (id) usedIds.add(id);
-      return true;
-    }).slice(0, BONUS_QUESTION_COUNT);
-
-    if (!uniqueWords.length) {
-      throw new Error("Kata bonus tidak tersedia. Silakan lewati bonus untuk menyimpan hasil reguler.");
-    }
-
-    bonusQuestionCount = uniqueWords.length;
-    practicePhase = "bonus";
-    bonusOfferPending = false;
-    state.words = uniqueWords;
-    state.wordIndex = 0;
-
-    removeBonusOffer();
-    $("#evalUnavailablePanel").classList.add("hidden");
-    $(".practice-layout").classList.remove("hidden");
-    $("#levelPicker").classList.add("hidden");
-
-    updateTestProgress();
-    renderWord();
-    setRecordState("Siap merekam · Level Bonus");
-    setRecordingControls("ready");
-    toast(`Level Bonus dimulai: ${bonusQuestionCount} soal tambahan.`);
-  } catch (error) {
-    if (sessionId !== state.sessionId) return;
-    if (takeButton) takeButton.disabled = false;
-    if (skipButton) skipButton.disabled = false;
-    toast(error.message || "Gagal memuat soal bonus.", true);
-  }
-}
-
-async function finalizeTestSession(sessionId = state.sessionId) {
-  if (sessionId !== state.sessionId || sessionFinalized || bonusOfferPending) return;
-  sessionFinalized = true;
-
-  const results = [...state.testResults];
-  const correct = results.filter((result) => result.status === "correct").length;
-  const incorrect = results.filter((result) => result.status === "incorrect").length;
-  const pending = results.filter((result) => result.status === "pending").length;
-  const assessed = correct + incorrect;
-  const total = results.length;
-  const score = assessed ? Math.round((correct / assessed) * 100) : null;
-
-  results.forEach((result, index) => { result.number = index + 1; });
-
-  const resultTitle = $("#evalUnavailablePanel h2");
-  if (resultTitle) resultTitle.textContent = `Ringkasan ${total} tes`;
-  const repeatButton = $("#repeatBtn");
-  if (repeatButton) repeatButton.textContent = `Ulangi ${regularQuestionCount || getCurrentQuestionCount()} Tes`;
-
-  $("#resultScore").textContent = score == null ? "-" : String(score);
-  $("#resultCorrect").textContent = String(correct);
-  $("#resultIncorrect").textContent = String(incorrect);
-  $("#resultPending").textContent = String(pending);
-
-  $("#detailsList").innerHTML = results.map((result) => {
-    const rowClass = result.status === "correct" ? "correct" : result.status === "incorrect" ? "incorrect" : "pending";
-    const label = result.status === "correct" ? "✓ Tepat" : result.status === "incorrect" ? "✕ Tidak Tepat" : "Belum Dinilai";
-    const bonusLabel = result.phase === "bonus" ? '<small class="bonus-result-label">Bonus</small>' : "";
-    return `
-      <div class="detail-row ${rowClass}">
-        <span class="result-number">${String(result.number).padStart(2, "0")}</span>
-        <div class="result-word">
-          <strong class="detail-hanzi">${escapeHtml(result.hanzi)}</strong>
-          <span class="detail-pinyin">${escapeHtml(result.pinyin)}</span>
-          ${bonusLabel}
-          <small class="recognition-text">${escapeHtml(result.scoreText || "Belum ada rincian kesalahan.")}</small>
-        </div>
-        <span class="status-tag">${label}</span>
-      </div>`;
-  }).join("");
-
-  let saveMessage = "";
-  if (score != null && state.user?.id_pengguna && state.levelId) {
-    try {
-      await api("/api/riwayat-latihan", {
-        method: "POST",
-        body: JSON.stringify({
-          id_pengguna: state.user.id_pengguna,
-          id_level: state.levelId,
-          skor_akhir: Number(((correct / assessed) * 100).toFixed(2)),
-          jumlah_tepat: correct,
-          jumlah_kurang_tepat: incorrect,
-        }),
-      });
-      saveMessage = " Ringkasan sesi disimpan.";
-      try {
-        await loadLevelProgress();
-        renderLevels();
-      } catch (progressError) {
-        console.error("Gagal memperbarui progres level:", progressError);
-      }
-    } catch (error) {
-      saveMessage = ` Hasil tampil di sini, tetapi riwayat tidak tersimpan: ${error.message}`;
-    }
-  }
-
-  if (sessionId !== state.sessionId) return;
-  const pendingNotice = pending > 0 ? ` ${pending} tes berstatus Belum Dinilai sehingga tidak dihitung sebagai jawaban tepat atau tidak tepat.` : "";
-  const bonusNotice = practicePhase === "bonus" ? " Dengan Level Bonus." : " Tanpa Level Bonus.";
-  $("#resultNotice").textContent = `Sesi selesai.${bonusNotice}${saveMessage}${pendingNotice}`;
-
-  $("#levelPicker").classList.add("hidden");
-  $(".practice-layout").classList.add("hidden");
-  $("#evalUnavailablePanel").classList.remove("hidden");
-  updateTestProgress();
-  $("#evalUnavailablePanel").scrollIntoView({ behavior: "smooth", block: "start" });
-  toast(`${total} tes selesai. Hasil pelafalan ditampilkan.`);
-}
-
+/* ============================================================
+   INISIALISASI HALAMAN
+============================================================ */
 export async function initPracticePage() {
   $("#prevWord").addEventListener("click", () => {
     if (state.wordIndex > 0) {
@@ -1011,37 +1100,23 @@ export async function initPracticePage() {
     }
   });
 
+  // Text-to-Speech menggunakan suara Mandarin yang tersedia di browser/perangkat.
   $("#listenBtn").addEventListener("click", () => {
-    const word = state.words[state.wordIndex];
+    const word = currentWord();
+    if (!word) return toast("Tidak ada kata yang dapat diputar.", true);
 
-    if (!word) {
-      return toast("Tidak ada kata yang dapat diputar.", true);
-    }
-
-    if (
-      !("speechSynthesis" in window) ||
-      !("SpeechSynthesisUtterance" in window)
-    ) {
-      return toast(
-        "Fitur suara tidak tersedia di browser atau perangkat ini.",
-        true,
-      );
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      return toast("Fitur suara tidak tersedia di browser atau perangkat ini.", true);
     }
 
     window.speechSynthesis.cancel();
-
     const utterance = new SpeechSynthesisUtterance(word.hanzi);
-
     utterance.lang = "zh-CN";
     utterance.rate = 0.82;
 
     const voices = window.speechSynthesis.getVoices();
-
     const chineseVoice = voices.find((voice) => /^zh(-|_|$)/i.test(voice.lang));
-
-    if (chineseVoice) {
-      utterance.voice = chineseVoice;
-    }
+    if (chineseVoice) utterance.voice = chineseVoice;
 
     utterance.onerror = () => {
       toast("Suara Mandarin tidak tersedia di perangkat ini.", true);
@@ -1058,24 +1133,19 @@ export async function initPracticePage() {
 
     if (state.busy || state.requestingRecording) return;
 
-    if (sessionFinalized || bonusOfferPending || state.testCount >= getSessionQuestionCount()) {
-      return toast(
-        `${getSessionQuestionCount()} tes sudah selesai atau menunggu pilihan bonus. Pilih Ulangi Tes untuk memulai lagi.`,
-        true,
-      );
+    if (finalized || offerPending || phase === "idle" || phaseDone >= phaseTotal) {
+      return toast("Tidak ada soal aktif. Mulai sesi baru atau pilih tindakan yang tersedia.", true);
     }
-
-    if (!state.words.length || !state.words[state.wordIndex]) {
-      return toast("Tidak ada kata untuk direkam.", true);
+    if (!currentWord()) return toast("Tidak ada kata untuk direkam.", true);
+    if (answeredIds.has(currentWord().id_kata)) {
+      return toast("Kata ini sudah dijawab. Pilih kata berikutnya.", true);
     }
-
     if (!navigator.mediaDevices?.getUserMedia) {
       return toast("Browser tidak mendukung perekaman mikrofon.", true);
     }
 
     const sessionId = state.sessionId;
     state.requestingRecording = true;
-
     setRecordingControls("requesting");
     setRecordState("Meminta akses mikrofon…");
 
@@ -1098,16 +1168,11 @@ export async function initPracticePage() {
       }
 
       state.mediaStream = stream;
-
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-
-      if (!AudioCtx) {
-        throw new Error("Browser tidak mendukung perekaman audio.");
-      }
+      if (!AudioCtx) throw new Error("Browser tidak mendukung perekaman audio.");
 
       state.audioContext = new AudioCtx();
       await state.audioContext.resume();
-
       if (sessionId !== state.sessionId) {
         await cleanupAudio();
         return;
@@ -1115,49 +1180,35 @@ export async function initPracticePage() {
 
       state.sampleRate = state.audioContext.sampleRate;
       state.samples = [];
-
-      state.source = state.audioContext.createMediaStreamSource(
-        state.mediaStream,
-      );
+      state.source = state.audioContext.createMediaStreamSource(state.mediaStream);
       state.processor = state.audioContext.createScriptProcessor(4096, 1, 1);
 
       state.processor.onaudioprocess = (event) => {
         if (state.recording && sessionId === state.sessionId) {
-          state.samples.push(
-            new Float32Array(event.inputBuffer.getChannelData(0)),
-          );
+          state.samples.push(new Float32Array(event.inputBuffer.getChannelData(0)));
         }
       };
 
       const mute = state.audioContext.createGain();
       mute.gain.value = 0;
-
       state.source.connect(state.processor);
       state.processor.connect(mute);
       mute.connect(state.audioContext.destination);
 
       state.recording = true;
-
       setRecordingControls("recording");
-      setRecordState(
-        `Merekam ${practicePhase === "bonus" ? "tes bonus" : "tes"} ${state.testCount + 1} dari ${getSessionQuestionCount()}…`,
-        true,
-      );
-
+      setRecordState(`Merekam ${phaseLabel().toLowerCase()} ${phaseDone + 1} dari ${phaseTotal}…`, true);
       toast("Perekaman dimulai.");
     } catch (error) {
       if (sessionId === state.sessionId) {
         state.recording = false;
-
         await cleanupAudio();
-
         toast(error.message || "Tidak dapat mengakses mikrofon.", true);
         setRecordState("Siap merekam");
       }
     } finally {
       if (sessionId === state.sessionId) {
         state.requestingRecording = false;
-
         if (!state.recording && !state.busy) {
           setRecordingControls("ready");
         }
@@ -1167,14 +1218,21 @@ export async function initPracticePage() {
 
   $("#repeatBtn").addEventListener("click", async (event) => {
     const button = event.currentTarget;
-
     if (button.dataset.restarting === "true") return;
 
     button.dataset.restarting = "true";
     button.disabled = true;
 
     try {
-      await startTestSession();
+      if (mode === "exam") {
+        await startExam(state.levelId || 1);
+      } else {
+        await prepareSessionUi();
+        updateModeUi();
+        renderLevels();
+        updateFreeHint();
+        renderWord();
+      }
     } finally {
       window.setTimeout(() => {
         button.dataset.restarting = "false";
@@ -1183,15 +1241,14 @@ export async function initPracticePage() {
     }
   });
 
-  async function finishPracticeAndOpenHistory() {
-    if (!sessionFinalized) {
+  function finishPracticeAndContinue() {
+    if (!finalized) {
       toast(
-        bonusOfferPending
-          ? "Pilih Ambil Level Bonus atau Lewati terlebih dahulu."
-          : `Selesaikan ${getSessionQuestionCount()} tes terlebih dahulu untuk membuka riwayat sesi ini.`,
+        offerPending
+          ? "Pilih Ambil Soal Bonus atau Selesai Tanpa Bonus terlebih dahulu."
+          : `Selesaikan seluruh soal terlebih dahulu (${phaseDone}/${phaseTotal}).`,
         true,
       );
-
       return;
     }
 
@@ -1200,32 +1257,54 @@ export async function initPracticePage() {
       return;
     }
 
-    if (state.recording) {
-      state.recording = false;
-      await cleanupAudio();
+    if (mode === "free") {
+      navigate("home");
+      return;
     }
 
-    setRecordingControls("ready");
-
-    sessionStorage.setItem(
-      FLASH_MESSAGE_KEY,
-      "Sesi selesai. Riwayat latihan dibuka.",
-    );
-
+    sessionStorage.setItem(FLASH_MESSAGE_KEY, "Ujian selesai. Riwayat latihan dibuka.");
     navigate("history");
   }
 
-  $("#finishBtn").addEventListener("click", finishPracticeAndOpenHistory);
+  $("#finishBtn").addEventListener("click", finishPracticeAndContinue);
+  $("#finishPracticeBtn").addEventListener("click", finishPracticeAndContinue);
 
   $("#chooseLevelBtn")?.addEventListener("click", async () => {
-    await startTestSession();
+    await prepareSessionUi();
+    try {
+      await loadLevelProgress();
+    } catch (error) {
+      toast(error.message, true);
+    }
+    updateModeUi();
+    renderLevels();
+    renderWord();
     $("#levelPicker")?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
 
-  $("#finishPracticeBtn").addEventListener(
-    "click",
-    finishPracticeAndOpenHistory,
-  );
+  $("#modeExamBtn").addEventListener("click", () => switchMode("exam"));
+  $("#modeFreeBtn").addEventListener("click", () => switchMode("free"));
 
-  await startTestSession();
+  $("#freeCountSelect").addEventListener("change", (event) => {
+    $("#freeCountCustom").classList.toggle("hidden", event.target.value !== "custom");
+  });
+  $("#startFreeBtn").addEventListener("click", startFree);
+
+  // Mulai halaman: muat status level dari backend lalu mulai ujian level pertama yang terbuka.
+  try {
+    await loadLevelProgress();
+  } catch (error) {
+    toast(error.message, true);
+  }
+
+  updateModeUi();
+  const first = levelRows.find((row) => !row.terkunci) || levelRows[0];
+  state.levelId = first ? Number(first.id_level) : null;
+  renderLevels();
+
+  if (state.levelId) {
+    await startExam(state.levelId);
+  } else {
+    renderWord();
+  }
 }
